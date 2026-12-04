@@ -1,0 +1,20 @@
+[workspace]
+members = ["crates/shared", "crates/relay-server", "crates/desktop-app"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
+lanbridge-shared = { path = "crates/shared" }
+rand = "0.8"
+hex = "0.4"
+
+[profile.release]
+lto = "thin"
+strip = true

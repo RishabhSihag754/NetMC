@@ -1,0 +1,126 @@
+name: Build and release LanBridge
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: '-D warnings'
+
+jobs:
+  test:
+    name: Linux workspace tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and Linux desktop dependencies
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup component add rustfmt
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libx11-dev libxcb1-dev libgl1-mesa-dev
+      - run: cargo fmt --all --check
+      - run: cargo test --workspace --locked
+
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            asset: lanbridge-windows-x86_64.zip
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            asset: lanbridge-macos-aarch64.tar.gz
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: lanbridge-macos-x86_64.tar.gz
+    env:
+      LANBRIDGE_GITHUB_OWNER: ${{ github.repository_owner }}
+      LANBRIDGE_GITHUB_REPO: ${{ github.event.repository.name }}
+      LANBRIDGE_DEFAULT_RELAY: ${{ vars.LANBRIDGE_DEFAULT_RELAY }}
+      LANBRIDGE_DEFAULT_RELAY_KEY: ${{ vars.LANBRIDGE_DEFAULT_RELAY_KEY }}
+      BUILD_TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust target
+        shell: bash
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add "$BUILD_TARGET"
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --locked -p lanbridge --target "$BUILD_TARGET"
+      - name: Run desktop tests
+        shell: bash
+        run: cargo test --release --locked -p lanbridge --target "$BUILD_TARGET"
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Compress-Archive -LiteralPath "target/$env:BUILD_TARGET/release/lanbridge.exe" -DestinationPath "dist/$env:ASSET"
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p dist
+          codesign --force --sign - "target/$BUILD_TARGET/release/lanbridge"
+          tar -czf "dist/$ASSET" -C "target/$BUILD_TARGET/release" lanbridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag against the workspace version
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="$(cargo metadata --no-deps --locked --format-version 1 | jq -er '.packages[] | select(.name == "lanbridge") | .version')"
+          test "$RELEASE_TAG" = "v$version"
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload each asset and publish
+        shell: bash
+        run: |
+          assets=(dist/lanbridge-windows-x86_64.zip dist/lanbridge-macos-aarch64.tar.gz dist/lanbridge-macos-x86_64.tar.gz)
+          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes
+          fi
+          existing="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          for asset in "${assets[@]}"; do
+            if ! grep -Fxq "$(basename "$asset")" <<< "$existing"; then
+              gh release upload "$RELEASE_TAG" "$asset"
+            fi
+          done
+          if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" == true ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          fi

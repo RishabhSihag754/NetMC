@@ -1,0 +1,12 @@
+[package]
+name = "lanbridge-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hex.workspace = true
+lanbridge-shared.workspace = true
+rand.workspace = true
+tokio.workspace = true

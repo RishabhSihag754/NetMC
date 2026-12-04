@@ -1,0 +1,29 @@
+[package]
+name = "lanbridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hex.workspace = true
+lanbridge-shared.workspace = true
+rand.workspace = true
+serde.workspace = true
+tokio.workspace = true
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11"] }
+self_update = { version = "0.42", default-features = false, features = ["archive-tar", "archive-zip", "compression-flate2", "compression-zip-deflate", "rustls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+sha2 = "0.10"
+semver = "1"
+tempfile = "3"
+serde_json = "1"
+directories = "6"
+socket2 = { version = "0.6", features = ["all"] }
+tun-rs = { version = "2", features = ["async_tokio", "wintun-embed"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
