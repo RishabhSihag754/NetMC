@@ -40,9 +40,6 @@ jobs:
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             asset: lanbridge-windows-x86_64.zip
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            asset: lanbridge-macos-aarch64.tar.gz
           - runner: macos-15-intel
             target: x86_64-apple-darwin
             asset: lanbridge-macos-x86_64.tar.gz
@@ -111,7 +108,7 @@ jobs:
       - name: Upload each asset and publish
         shell: bash
         run: |
-          assets=(dist/lanbridge-windows-x86_64.zip dist/lanbridge-macos-aarch64.tar.gz dist/lanbridge-macos-x86_64.tar.gz)
+          assets=(dist/lanbridge-windows-x86_64.zip dist/lanbridge-macos-x86_64.tar.gz)
           if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes
           fi

@@ -36,7 +36,7 @@ Share the **public key** and `public-ip:41888` with players. Keep the private ke
 
 ## Ship an over-the-air update
 
-GitHub Actions builds Windows x86-64, Apple Silicon, and Intel macOS on branch pushes, pull requests, and manual runs. Each build uploads its archive as a workflow artifact. A stable version tag publishes the same packages to GitHub Releases.
+GitHub Actions builds Windows x86-64 and Intel macOS on branch pushes, pull requests, and manual runs. Each build uploads its archive as a workflow artifact. A stable version tag publishes both packages to GitHub Releases.
 
 1. Set `[workspace.package].version` in `Cargo.toml`, run `cargo check --workspace` to refresh `Cargo.lock`, and commit both.
 2. Push the commit and a matching tag. For example, for version `0.1.1`:
@@ -47,6 +47,6 @@ GitHub Actions builds Windows x86-64, Apple Silicon, and Intel macOS on branch p
    git push origin v0.1.1
    ```
 
-3. GitHub Actions publishes the three archives after testing. Installed builds check the configured public GitHub repository at launch and through **Check for updates**. When friends select **Install & Restart**, LanBridge validates the archive size and GitHub's SHA-256 digest before replacing the executable.
+3. GitHub Actions publishes the Windows and Intel Mac archives after testing. Installed builds check the configured public GitHub repository at launch and through **Check for updates**. When friends select **Install & Restart**, LanBridge validates the archive size and GitHub's SHA-256 digest before replacing the executable.
 
 The default updater repository is `RishabhSihag754/NetMC`. GitHub Actions sets the compile-time `LANBRIDGE_GITHUB_OWNER` and `LANBRIDGE_GITHUB_REPO` to the repository running the workflow. Set those variables when building locally for a different release repository. To make builds ready to connect to your relay, set the optional GitHub Actions repository variables `LANBRIDGE_DEFAULT_RELAY` and `LANBRIDGE_DEFAULT_RELAY_KEY`. Players can override them in Settings.
