@@ -110,7 +110,7 @@ mod mac {
 
     const APPLESCRIPT: &str = r#"
 on run argv
-  set launchCommand to quoted form of item 1 of argv & " --tun-helper " & quoted form of item 2 of argv & " " & quoted form of item 3 of argv & " " & quoted form of item 4 of argv
+  set launchCommand to quoted form of (item 1 of argv) & " --tun-helper " & quoted form of (item 2 of argv) & " " & quoted form of (item 3 of argv) & " " & quoted form of (item 4 of argv)
   do shell script launchCommand with administrator privileges
 end run
 "#;

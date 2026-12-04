@@ -770,3 +770,71 @@ pub async fn start(
             .map(|error: anyhow::Error| format!("{error:#}")),
     ));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_ack_sets_latency_and_an_expired_path_falls_back() {
+        let local = KeyPair::generate();
+        let remote = KeyPair::generate();
+        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 45002);
+        let mut peer = Peer::new(
+            PeerInfo {
+                id: remote.public(),
+                name: "Guest".into(),
+                slot: 2,
+                public: address,
+                local: address,
+            },
+            &local,
+        )
+        .unwrap();
+        let mut other = remote.channel(local.public(), PEER).unwrap();
+        let mut out = Vec::new();
+
+        peer.probe(true, peer.candidates(), &mut out).unwrap();
+        let probe = out.pop().unwrap();
+        let PeerMessage::Punch(token) = other.open(probe.packet).unwrap() else {
+            panic!("expected punch")
+        };
+        assert_eq!(peer.state().mode, Mode::Probing);
+        peer.pong(token, probe.path);
+        assert_eq!(peer.state().mode, Mode::Direct);
+        assert!(peer.state().ping.is_some());
+
+        let expired = Instant::now() - DIRECT_TTL - Duration::from_millis(1);
+        peer.probing_since = expired;
+        peer.direct = Some((address, expired));
+        assert_eq!(peer.state().mode, Mode::Relayed);
+        assert_eq!(peer.direct_path().unwrap_or(Path::Relay), Path::Relay);
+    }
+
+    #[test]
+    fn reassembly_accepts_out_of_order_fragments_up_to_the_tun_mtu() {
+        let local = KeyPair::generate();
+        let remote = KeyPair::generate();
+        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 45002);
+        let mut peer = Peer::new(
+            PeerInfo {
+                id: remote.public(),
+                name: "Guest".into(),
+                slot: 2,
+                public: address,
+                local: address,
+            },
+            &local,
+        )
+        .unwrap();
+        assert!(peer
+            .reassemble(1, 1, 2, vec![0; MTU - FRAGMENT + 1])
+            .is_none());
+        assert!(peer.reassemble(1, 1, 2, vec![1; MTU - FRAGMENT]).is_none());
+        let packet = peer.reassemble(1, 0, 2, vec![0; FRAGMENT]).unwrap();
+        assert_eq!(packet.len(), MTU);
+        assert_eq!(packet[FRAGMENT - 1], 0);
+        assert_eq!(packet[FRAGMENT], 1);
+        assert!(peer.fragments.is_empty());
+    }
+}

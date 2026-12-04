@@ -41,28 +41,44 @@ pub fn request_elevation() -> Result<()> {
 
 #[cfg(windows)]
 pub async fn configure(device: &tun_rs::AsyncDevice) -> Result<()> {
-    use std::os::windows::process::CommandExt;
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, process::CommandExt},
+    };
+    use windows_sys::Win32::System::{
+        SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
+    };
     let index = device.if_index().context("read Wintun interface index")?;
     let script = format!(
-        "$ErrorActionPreference='Stop'; \
+        "$ErrorActionPreference='Stop'; $issues=@(); \
          foreach ($prefix in '224.0.2.60/32','255.255.255.255/32') {{ \
             if (!(Get-NetRoute -InterfaceIndex {index} -DestinationPrefix $prefix -ErrorAction SilentlyContinue)) {{ \
-               New-NetRoute -InterfaceIndex {index} -DestinationPrefix $prefix -NextHop '0.0.0.0' -RouteMetric 1 -PolicyStore ActiveStore | Out-Null \
+               try {{ New-NetRoute -InterfaceIndex {index} -DestinationPrefix $prefix -NextHop '0.0.0.0' -RouteMetric 1 -PolicyStore ActiveStore | Out-Null }} \
+               catch {{ $issues += $_.Exception.Message }} \
             }} \
          }}; \
          for ($i=0; $i -lt 20; $i++) {{ \
             $p=Get-NetConnectionProfile -InterfaceIndex {index} -ErrorAction SilentlyContinue; \
             if ($p) {{ break }}; Start-Sleep -Milliseconds 250 \
          }}; \
-         if (!$p) {{ throw 'Windows did not assign a network profile to Wintun' }}; \
-         Set-NetConnectionProfile -InterfaceIndex {index} -NetworkCategory Private"
+         if ($p) {{ \
+            try {{ Set-NetConnectionProfile -InterfaceIndex {index} -NetworkCategory Private }} \
+            catch {{ $issues += $_.Exception.Message }} \
+         }} else {{ $issues += 'Windows did not assign a network profile to Wintun' }}; \
+         if ($issues.Count) {{ throw ($issues -join '; ') }}"
     );
-    let system_root = std::env::var_os("SystemRoot").context("locate Windows system directory")?;
-    let mut command = std::process::Command::new(
-        std::path::PathBuf::from(system_root)
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    let mut buffer = [0u16; 260];
+    // SAFETY: the buffer has room for the specified number of UTF-16 code units.
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    anyhow::ensure!(
+        (1..buffer.len()).contains(&len),
+        "could not locate the Windows system directory"
     );
-    command.creation_flags(0x08000000);
+    let powershell = std::path::PathBuf::from(OsString::from_wide(&buffer[..len]))
+        .join(r"WindowsPowerShell\v1.0");
+    let mut command = std::process::Command::new(powershell.join("powershell.exe"));
+    command.creation_flags(CREATE_NO_WINDOW);
+    command.env("PSModulePath", powershell.join("Modules"));
     command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
     let output = tokio::process::Command::from(command)
         .kill_on_drop(true)
