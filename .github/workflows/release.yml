@@ -13,6 +13,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: '-D warnings'
+  LANBRIDGE_DEFAULT_RELAY: ${{ vars.LANBRIDGE_DEFAULT_RELAY || 'wss://lanbridge-relay.schoolmanager.workers.dev/relay' }}
+  LANBRIDGE_DEFAULT_RELAY_KEY: ${{ vars.LANBRIDGE_DEFAULT_RELAY_KEY || '90ab5778b7d88163037775d4cc5f3f03c38f107300f120fa72369b88b9bac51a' }}
 
 jobs:
   test:
@@ -31,6 +33,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
       - run: cargo check --locked --target wasm32-unknown-unknown -p lanbridge-cloudflare
+      - name: Test the live Cloudflare relay
+        if: github.ref_type == 'tag' && github.repository == 'RishabhSihag754/NetMC'
+        env:
+          LANBRIDGE_TEST_WORKER_URL: ${{ env.LANBRIDGE_DEFAULT_RELAY }}
+          LANBRIDGE_TEST_WORKER_KEY: ${{ env.LANBRIDGE_DEFAULT_RELAY_KEY }}
+        run: cargo test --locked -p lanbridge cloudflare_room_relays_encrypted_packets -- --ignored
 
   build:
     name: Build ${{ matrix.target }}
@@ -48,8 +56,6 @@ jobs:
     env:
       LANBRIDGE_GITHUB_OWNER: ${{ github.repository_owner }}
       LANBRIDGE_GITHUB_REPO: ${{ github.event.repository.name }}
-      LANBRIDGE_DEFAULT_RELAY: ${{ vars.LANBRIDGE_DEFAULT_RELAY }}
-      LANBRIDGE_DEFAULT_RELAY_KEY: ${{ vars.LANBRIDGE_DEFAULT_RELAY_KEY }}
       BUILD_TARGET: ${{ matrix.target }}
       ASSET: ${{ matrix.asset }}
     steps:
