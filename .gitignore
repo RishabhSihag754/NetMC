@@ -1,3 +1,6 @@
 /target/
 /dist/
 *.key
+/crates/cloudflare-worker/build/
+/crates/cloudflare-worker/.wrangler/
+/crates/cloudflare-worker/.dev.vars*

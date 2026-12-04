@@ -15,9 +15,29 @@ Launch `target/release/lanbridge.exe` on Windows or `target/release/lanbridge` o
 
 In **Settings**, enter your nickname, relay address such as `relay.example.net:41888`, and the relay's public key. Every player uses the same address and public key. Click **Create Room** or enter a friend's code and click **Connect**.
 
-The discovery forwarder handles Minecraft Java's `224.0.2.60:4445` and selected UDP game ports on `10.88.0.255` and `255.255.255.255`. Games that bind discovery to a physical interface or require Ethernet discovery may need **Direct Connect** using the host's virtual IP and game port. Allow the game to receive traffic on the virtual adapter in the host firewall. Relay fallback requires outbound UDP to the relay, even when a NAT prevents direct connections.
+The discovery forwarder handles Minecraft Java's `224.0.2.60:4445` and selected UDP game ports on `10.88.0.255` and `255.255.255.255`. Games that bind discovery to a physical interface or require Ethernet discovery may need **Direct Connect** using the host's virtual IP and game port. Allow the game to receive traffic on the virtual adapter in the host firewall. The standalone relay requires outbound UDP. The Cloudflare Workers relay can carry fallback traffic over secure WebSockets.
 
-## Deploy a relay
+## Deploy the Cloudflare Workers relay
+
+The Workers relay keeps rooms in a Durable Object and forwards encrypted game packets over secure WebSockets. Direct connections still use UDP. LanBridge tries Cloudflare STUN to discover the public UDP endpoint and can use the WebSocket relay when UDP is unavailable. Use a LanBridge build that supports WebSocket relays.
+
+With stable Rust and Cloudflare Wrangler installed, run the key generator from the repository root:
+
+```sh
+cargo run --locked -p lanbridge-relay -- --generate-key
+rustup target add wasm32-unknown-unknown
+cargo install --locked worker-build --version 0.9.0
+cd crates/cloudflare-worker
+wrangler login
+wrangler deploy
+wrangler secret put LANBRIDGE_RELAY_SECRET
+```
+
+Enter the generated **private key** at the Wrangler secret prompt. In LanBridge **Settings**, enter `wss://<your-worker-hostname>/relay` and the matching **public key**. Use the hostname printed by Wrangler. For local testing, put the private key in an untracked `.dev.vars` file in `crates/cloudflare-worker`, run `wrangler dev`, and set the app relay address to `ws://127.0.0.1:8787/relay`.
+
+Cloudflare [Durable Objects limits and pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) apply. Active rooms send regular heartbeat messages, and room membership is cleared when the Worker is redeployed.
+
+## Run the standalone UDP relay
 
 On an Oracle Cloud Always Free eligible Linux VM with a public IPv4 address, allow inbound **UDP 41888** in both the cloud security list or NSG and the VM firewall. Oracle's Always Free shape availability varies by account and region. Any Linux VPS with public UDP access works.
 

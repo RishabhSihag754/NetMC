@@ -70,17 +70,7 @@ impl Settings {
             !name.is_empty() && name.len() <= 32 && !name.chars().any(char::is_control),
             "Player nickname must contain 1–32 bytes and no control characters"
         );
-        let (host, port) = self
-            .relay
-            .trim()
-            .split_once(':')
-            .context("Enter the IPv4 relay as host:port")?;
-        ensure!(
-            !host.is_empty()
-                && !host.contains(char::is_whitespace)
-                && port.parse::<u16>().is_ok_and(|port| port > 0),
-            "Enter the IPv4 relay as host:port"
-        );
+        net::RelayAddress::parse(&self.relay)?;
         let mut key = [0; 32];
         hex::decode_to_slice(self.relay_key.trim(), &mut key)
             .context("Enter the relay's 64-character hex public key")?;
@@ -683,7 +673,7 @@ impl LanBridge {
                 ui.label("Relay server address");
                 ui.add(
                     TextEdit::singleline(&mut edit.relay)
-                        .hint_text("relay.example.net:41888")
+                        .hint_text("wss://lanbridge-relay.example.workers.dev/relay")
                         .desired_width(f32::INFINITY),
                 );
                 ui.label("Relay public key");

@@ -8,5 +8,4 @@ license.workspace = true
 anyhow.workspace = true
 hex.workspace = true
 lanbridge-shared.workspace = true
-rand.workspace = true
 tokio.workspace = true

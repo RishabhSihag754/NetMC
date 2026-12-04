@@ -1,3 +1,9 @@
+pub mod relay;
+
+// Enable the Web Crypto entropy backend for rand on Workers.
+#[cfg(target_arch = "wasm32")]
+use getrandom as _;
+
 use anyhow::{anyhow, bail, ensure, Result};
 use bincode::Options;
 use chacha20poly1305::{aead::Aead, KeyInit, XChaCha20Poly1305, XNonce};
@@ -95,6 +101,14 @@ pub enum Client {
     Relay {
         to: Identity,
         packet: Sealed,
+    },
+    // Append variants to keep the original UDP wire discriminants stable.
+    EnterWeb {
+        challenge: Challenge,
+        room: RoomIntent,
+        name: String,
+        local: SocketAddrV4,
+        public: Option<SocketAddrV4>,
     },
 }
 

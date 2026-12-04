@@ -1,6 +1,8 @@
 mod adapter;
 mod discovery;
 pub mod platform;
+mod transport;
+pub use transport::Address as RelayAddress;
 
 #[cfg(target_os = "macos")]
 pub use adapter::run_helper;
@@ -8,13 +10,13 @@ pub use adapter::run_helper;
 use self::{adapter::Adapter, discovery::Ipv4};
 use anyhow::{bail, ensure, Context, Result};
 use lanbridge_shared::{
-    decode, encode, virtual_ip, Challenge, Channel, Client, Identity, KeyPair, PeerInfo,
-    PeerMessage, RoomCode, RoomIntent, Server, Wire, CONTROL, FRAGMENT, MAX_PLAYERS, MTU, PEER,
+    encode, virtual_ip, Challenge, Channel, Client, Identity, KeyPair, PeerInfo, PeerMessage,
+    RoomCode, RoomIntent, Server, Wire, CONTROL, FRAGMENT, MAX_PLAYERS, MTU, PEER,
 };
 use rand::{rngs::OsRng, Rng};
 use std::{
     collections::HashMap,
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::{Ipv4Addr, SocketAddrV4},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -156,8 +158,13 @@ impl Peer {
         if let Some(path) = self.direct_path() {
             return vec![path];
         }
-        let mut paths = vec![Path::Direct(self.info.public)];
-        if self.info.local != self.info.public && self.info.local.ip().octets()[..3] != [10, 88, 0]
+        let mut paths = Vec::with_capacity(2);
+        if self.info.public.port() != 0 {
+            paths.push(Path::Direct(self.info.public));
+        }
+        if self.info.local.port() != 0
+            && self.info.local != self.info.public
+            && self.info.local.ip().octets()[..3] != [10, 88, 0]
         {
             paths.push(Path::Direct(self.info.local));
         }
@@ -252,7 +259,8 @@ struct Outbound {
 
 struct Session {
     udp: UdpSocket,
-    relay: SocketAddrV4,
+    relay: transport::Relay,
+    public: Option<SocketAddrV4>,
     local: SocketAddrV4,
     keys: KeyPair,
     control: Channel,
@@ -264,39 +272,18 @@ impl Session {
         let mut key = [0; 32];
         hex::decode_to_slice(config.relay_key.trim(), &mut key)
             .context("Settings requires the relay's 64-character public key")?;
-        let relay = timeout(
-            Duration::from_secs(5),
-            tokio::net::lookup_host(config.relay.trim()),
-        )
-        .await
-        .context("relay address lookup timed out")?
-        .context("resolve relay address (use host:port)")?
-        .find_map(|address| match address {
-            SocketAddr::V4(address) => Some(address),
-            SocketAddr::V6(_) => None,
-        })
-        .context("relay address must resolve to IPv4")?;
-        ensure!(
-            relay.ip().octets()[..3] != [10, 88, 0],
-            "relay must be outside the virtual subnet"
-        );
-        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-            .await
-            .context("bind game UDP socket")?;
-        let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
-        probe
-            .connect(relay)
-            .await
-            .context("find the local route to the relay")?;
-        let SocketAddr::V4(route) = probe.local_addr()? else {
-            bail!("expected IPv4 route")
-        };
-        let local = SocketAddrV4::new(*route.ip(), udp.local_addr()?.port());
+        let transport::Connected {
+            relay,
+            udp,
+            local,
+            public,
+        } = transport::Relay::connect(RelayAddress::parse(&config.relay)?).await?;
         let keys = KeyPair::generate();
         let control = keys.channel(key, CONTROL)?;
         Ok(Self {
             udp,
             relay,
+            public,
             local,
             keys,
             control,
@@ -315,38 +302,42 @@ impl Session {
 
     async fn control(&mut self, message: Client) -> Result<()> {
         let packet = self.control.seal(&message)?;
-        self.send(
-            self.relay,
-            Wire::Up {
-                from: self.keys.public(),
-                packet,
-            },
-        )
-        .await
+        self.relay
+            .send(
+                &self.udp,
+                Wire::Up {
+                    from: self.keys.public(),
+                    packet,
+                },
+            )
+            .await
     }
 
-    async fn recv(&self, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
-        loop {
-            match self.udp.recv_from(buffer).await {
-                // Winsock reports ICMP port-unreachable on the shared UDP
-                // socket when we probe an unreachable direct candidate.
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionRefused
-                    ) =>
-                {
-                    continue
-                }
-                result => return result,
-            }
+    fn entry(&self, challenge: Challenge, config: &Connect) -> Client {
+        let local = self.local;
+        let room = config.intent;
+        let name = config.name.clone();
+        match self.relay {
+            transport::Relay::Udp(_) => Client::Enter {
+                challenge,
+                room,
+                name,
+                local,
+            },
+            transport::Relay::WebSocket(_) => Client::EnterWeb {
+                challenge,
+                room,
+                name,
+                local,
+                public: self.public,
+            },
         }
     }
 
     async fn enter(&mut self, config: &Connect) -> Result<Room> {
         self.events.log(format!(
             "Registering UDP {} with relay {}",
-            self.local, self.relay
+            self.local, config.relay
         ));
         let mut challenge: Option<Challenge> = None;
         let mut attempts = interval(Duration::from_millis(400));
@@ -356,21 +347,15 @@ impl Session {
             loop {
                 tokio::select! {
                     _ = attempts.tick() => {
-                        let message = challenge.map_or(Client::Hello, |challenge| Client::Enter {
-                            challenge, room: config.intent, name: config.name.clone(), local: self.local,
-                        });
+                        let message = challenge.map_or_else(|| Client::Hello, |challenge| self.entry(challenge, config));
                         self.control(message).await?;
                     }
-                    received = self.recv(&mut input) => {
-                        let (size, source) = received?;
-                        if source != SocketAddr::V4(self.relay) { continue; }
-                        let Ok(Wire::Down(packet)) = decode(&input[..size]) else { continue };
+                    received = self.relay.recv(&self.udp, &mut input) => {
+                        let (Wire::Down(packet), None) = received? else { continue };
                         match self.control.open::<Server>(packet) {
                             Ok(Server::Challenge(value)) if challenge != Some(value) => {
                                 challenge = Some(value);
-                                self.control(Client::Enter {
-                                    challenge: value, room: config.intent, name: config.name.clone(), local: self.local,
-                                }).await?;
+                                self.control(self.entry(value, config)).await?;
                             }
                             Ok(Server::Room { code, revision, members }) =>
                                 return Room::new(code, revision, members, &self.keys),
@@ -380,15 +365,18 @@ impl Session {
                     }
                 }
             }
-        }).await.context("relay did not respond. Check the address, key, and UDP connectivity")?
+        }).await.context("relay did not respond. Check the address, key, and network connectivity")?
     }
 
     async fn run(&mut self, config: &Connect, mut ping: mpsc::Receiver<Identity>) -> Result<()> {
         let mut room = self.enter(config).await?;
-        self.events.log(format!(
-            "Relay observed public UDP endpoint {}",
-            room.public
-        ));
+        if room.public.port() != 0 {
+            self.events
+                .log(format!("Public UDP endpoint {}", room.public));
+        } else {
+            self.events
+                .log("Public UDP discovery unavailable. WebSocket relay remains active.");
+        }
         self.events.log("Starting the virtual adapter");
         let mut keepalive = interval(HEARTBEAT);
         keepalive.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -487,11 +475,10 @@ impl Session {
                         }
                     }
                 }
-                received = self.recv(&mut udp) => {
-                    let (size, source) = received.context("receive game datagram")?;
-                    let SocketAddr::V4(source) = source else { continue };
-                    match decode(&udp[..size]) {
-                        Ok(Wire::Down(packet)) if source == self.relay => {
+                received = self.relay.recv(&self.udp, &mut udp) => {
+                    let (wire, source) = received.context("receive game datagram")?;
+                    match wire {
+                        Wire::Down(packet) if source.is_none() => {
                             if let Ok(Server::Room { code, revision, members }) = self.control.open(packet) {
                                 if code == room.code {
                                     last_relay = Instant::now();
@@ -501,8 +488,8 @@ impl Session {
                                 }
                             }
                         }
-                        Ok(Wire::Peer { from, packet }) => {
-                            let path = if source == self.relay { Path::Relay } else { Path::Direct(source) };
+                        Wire::Peer { from, packet } => {
+                            let path = source.map_or(Path::Relay, Path::Direct);
                             if let Some(packet) = room.receive_peer(from, packet, path, ip, &mut out)? {
                                 if writer.try_send(packet).is_ok() {
                                     counters.received += 1;
@@ -836,5 +823,58 @@ mod tests {
         assert_eq!(packet[FRAGMENT - 1], 0);
         assert_eq!(packet[FRAGMENT], 1);
         assert!(peer.fragments.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a running Cloudflare relay and its public key"]
+    async fn cloudflare_room_relays_encrypted_packets() -> Result<()> {
+        let config = Connect {
+            relay: std::env::var("LANBRIDGE_TEST_WORKER_URL")?,
+            relay_key: std::env::var("LANBRIDGE_TEST_WORKER_KEY")?,
+            name: "Host".into(),
+            intent: RoomIntent::Create,
+        };
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let events = Events {
+            sender,
+            ctx: eframe::egui::Context::default(),
+        };
+        let mut host = Session::connect(&config, events.clone()).await?;
+        let room = host.enter(&config).await?;
+        assert_eq!(room.slot, 1);
+        let guest_config = Connect {
+            name: "Guest".into(),
+            intent: RoomIntent::Join(room.code),
+            ..config
+        };
+        let mut guest = Session::connect(&guest_config, events).await?;
+        let guest_room = guest.enter(&guest_config).await?;
+        assert_eq!(guest_room.slot, 2);
+        assert!(guest_room.peers.contains_key(&host.keys.public()));
+
+        let mut sender = host.keys.channel(guest.keys.public(), PEER)?;
+        let packet = sender.seal(&PeerMessage::Ping(42))?;
+        host.control(Client::Relay {
+            to: guest.keys.public(),
+            packet,
+        })
+        .await?;
+        let mut buffer = vec![0; 65_536];
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let (wire, source) = guest.relay.recv(&guest.udp, &mut buffer).await?;
+                if let Wire::Peer { from, packet } = wire {
+                    assert!(source.is_none());
+                    assert_eq!(from, host.keys.public());
+                    let mut receiver = guest.keys.channel(from, PEER)?;
+                    assert!(matches!(
+                        receiver.open::<PeerMessage>(packet)?,
+                        PeerMessage::Ping(42)
+                    ));
+                    return Ok(());
+                }
+            }
+        })
+        .await?
     }
 }

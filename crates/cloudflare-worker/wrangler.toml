@@ -1,0 +1,15 @@
+name = "lanbridge-relay"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-06-01"
+workers_dev = true
+
+[build]
+command = "worker-build --release"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Rooms"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Rooms"]

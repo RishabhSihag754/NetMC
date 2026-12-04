@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/shared", "crates/relay-server", "crates/desktop-app"]
+members = ["crates/shared", "crates/relay-server", "crates/desktop-app", "crates/cloudflare-worker"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 
@@ -18,3 +18,7 @@ hex = "0.4"
 [profile.release]
 lto = "thin"
 strip = true
+
+[profile.release.package.lanbridge-cloudflare]
+# wasm-bindgen reads target feature metadata before wasm-opt strips the bundle.
+strip = "none"
