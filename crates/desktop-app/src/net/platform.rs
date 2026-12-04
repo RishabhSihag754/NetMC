@@ -94,21 +94,56 @@ pub async fn configure(device: &tun_rs::AsyncDevice) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+pub async fn configure_subnet(name: &str) -> Result<()> {
+    // tun-rs's synchronous route socket can block waiting for a kernel reply.
+    // Use a bounded command and check the effective route instead.
+    let added = mac_route(&["add", "-net", "10.88.0.0/24", "-interface", name]).await;
+    let route = mac_route(&["get", "10.88.0.254"])
+        .await
+        .context("check the virtual subnet route")?;
+    if route.status.success()
+        && String::from_utf8_lossy(&route.stdout).lines().any(|line| {
+            line.trim()
+                .strip_prefix("interface:")
+                .is_some_and(|value| value.trim() == name)
+        })
+    {
+        return Ok(());
+    }
+    let added = added.context("add the virtual subnet route")?;
+    anyhow::bail!(
+        "macOS did not route 10.88.0.0/24 through {name}. {}",
+        String::from_utf8_lossy(&added.stderr).trim()
+    )
+}
+
+#[cfg(target_os = "macos")]
+async fn mac_route(args: &[&str]) -> Result<std::process::Output> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        tokio::process::Command::new("/sbin/route")
+            .arg("-n")
+            .args(args)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("macOS route command timed out")?
+    .context("run macOS route command")
+}
+
+#[cfg(target_os = "macos")]
 pub async fn configure(device: &tun_rs::AsyncDevice) -> Result<()> {
     let name = device.name().context("read utun interface name")?;
     let mut failures = Vec::new();
     for destination in ["224.0.2.60", "255.255.255.255"] {
-        let output = tokio::process::Command::new("/sbin/route")
-            .args(["-n", "add", "-host", destination, "-interface", &name])
-            .kill_on_drop(true)
-            .output()
-            .await
-            .with_context(|| format!("add utun route for {destination}"))?;
-        if !output.status.success() {
-            failures.push(format!(
+        match mac_route(&["add", "-host", destination, "-interface", &name]).await {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => failures.push(format!(
                 "{destination} ({})",
                 String::from_utf8_lossy(&output.stderr).trim()
-            ));
+            )),
+            Err(error) => failures.push(format!("{destination} ({error:#})")),
         }
     }
     anyhow::ensure!(

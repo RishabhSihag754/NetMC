@@ -1869,7 +1869,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "lanbridge"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "directories",
@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "lanbridge-cloudflare"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hex",
  "js-sys",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "lanbridge-relay"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "hex",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "lanbridge-shared"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "bincode",

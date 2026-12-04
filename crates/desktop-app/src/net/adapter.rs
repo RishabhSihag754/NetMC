@@ -22,11 +22,13 @@ impl Drop for Adapter {
 }
 
 impl Adapter {
-    pub async fn start(slot: u8) -> Result<Self> {
+    pub async fn start(slot: u8, events: &super::Events) -> Result<Self> {
         #[cfg(target_os = "macos")]
         if !platform::elevated() {
-            return mac::start(slot).await;
+            return mac::start(slot, events).await;
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = events;
         let (device, label) = create(slot).await?;
         let (input, inbound) = mpsc::channel(128);
         let (outbound, mut output) = mpsc::channel::<Packet>(128);
@@ -81,12 +83,14 @@ async fn create(slot: u8) -> Result<(tun_rs::AsyncDevice, String)> {
     #[cfg(windows)]
     let builder = builder.name("LanBridge").metric(5);
     #[cfg(target_os = "macos")]
-    let builder = builder.packet_information(false).associate_route(true);
+    let builder = builder.packet_information(false).associate_route(false);
 
     let device = builder
         .build_async()
         .context("create and configure TUN interface")?;
     let name = device.name().context("read TUN interface name")?;
+    #[cfg(target_os = "macos")]
+    platform::configure_subnet(&name).await?;
     let label = match platform::configure(&device).await {
         Ok(()) => format!("{name} ready · route 10.88.0.0/24 · MTU {MTU}"),
         Err(error) => format!("{name} ready · {error:#}"),
@@ -115,7 +119,7 @@ on run argv
 end run
 "#;
 
-    pub async fn start(slot: u8) -> Result<Adapter> {
+    pub async fn start(slot: u8, events: &super::super::Events) -> Result<Adapter> {
         // macOS has a short sun_path limit. A private directory in /tmp keeps
         // the filename short and blocks other unprivileged users.
         let directory = tempfile::Builder::new().prefix("lb-").tempdir_in("/tmp")?;
@@ -135,8 +139,9 @@ end run
             .spawn()
             .context("show macOS administrator prompt")?;
         let mut wait = Box::pin(child.wait_with_output());
+        events.log("Waiting for macOS administrator approval. Check for the system prompt.");
 
-        let mut stream = tokio::time::timeout(Duration::from_secs(120), async {
+        let mut stream = tokio::time::timeout(Duration::from_secs(90), async {
             loop {
                 tokio::select! {
                     result = &mut wait => {
@@ -151,12 +156,17 @@ end run
                     }
                 }
             }
-        }).await.context("macOS administrator prompt timed out")??;
+        }).await.context("macOS administrator approval timed out. Retry and respond to the system prompt.")??;
         drop(listener);
         drop(directory);
-        let response = read_frame(&mut stream)
-            .await
-            .context("read initial macOS TUN helper status")?;
+        events.log("macOS approved the helper. Configuring the virtual adapter.");
+        let response = tokio::time::timeout(
+            Duration::from_secs(20),
+            read_frame(&mut stream),
+        )
+        .await
+        .context("macOS approved the helper, but the virtual adapter did not finish starting within 20 seconds")?
+        .context("read macOS virtual adapter startup status")?;
         anyhow::ensure!(
             response.first() == Some(&1),
             "macOS TUN helper: {}",
@@ -261,5 +271,56 @@ end run
     ) -> std::io::Result<()> {
         stream.write_u16(packet.len() as u16).await?;
         stream.write_all(packet).await
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    #[ignore = "requires macOS and a CI runner with administrator access"]
+    async fn macos_helper_configures_real_utun() -> Result<()> {
+        let app =
+            std::env::var_os("LANBRIDGE_TEST_MAC_APP").context("set the desktop binary path")?;
+        let directory = tempfile::Builder::new()
+            .prefix("lb-test-")
+            .tempdir_in("/tmp")?;
+        let path = directory.path().join("tun");
+        let listener = UnixListener::bind(&path)?;
+        // SAFETY: getuid has no arguments or memory side effects.
+        let uid = unsafe { libc::getuid() }.to_string();
+        let child = Command::new("/usr/bin/sudo")
+            .arg("-n")
+            .arg(app)
+            .arg("--tun-helper")
+            .arg(&path)
+            .arg("8")
+            .arg(uid)
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut child = Box::pin(child.wait_with_output());
+        let mut stream = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                output = &mut child => bail!("helper exited: {}", String::from_utf8_lossy(&output?.stderr)),
+                connection = listener.accept() => Ok(connection?.0),
+            }
+        }).await.context("waiting for the native utun helper connection")??;
+        anyhow::ensure!(stream.peer_cred()?.uid() == 0, "unexpected helper user");
+        let status = tokio::time::timeout(Duration::from_secs(20), read_frame(&mut stream))
+            .await
+            .context("waiting for the native utun helper status")??;
+        anyhow::ensure!(
+            status[0] == 1,
+            "native utun setup: {}",
+            String::from_utf8_lossy(&status[1..])
+        );
+        let label = String::from_utf8_lossy(&status[1..]);
+        anyhow::ensure!(label.starts_with("utun"), "unexpected interface: {label}");
+        drop(stream);
+        let output = tokio::time::timeout(Duration::from_secs(10), &mut child).await??;
+        anyhow::ensure!(
+            output.status.success(),
+            "helper shutdown: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
     }
 }

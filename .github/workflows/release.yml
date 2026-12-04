@@ -72,6 +72,12 @@ jobs:
       - name: Run desktop tests
         shell: bash
         run: cargo test --release --locked -p lanbridge --target "$BUILD_TARGET"
+      - name: Test privileged macOS adapter startup
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          export LANBRIDGE_TEST_MAC_APP="$PWD/target/$BUILD_TARGET/release/lanbridge"
+          cargo test --release --locked -p lanbridge --target "$BUILD_TARGET" macos_helper_configures_real_utun -- --ignored
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh

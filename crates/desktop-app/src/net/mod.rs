@@ -380,7 +380,8 @@ impl Session {
         self.events.log("Starting the virtual adapter");
         let mut keepalive = interval(HEARTBEAT);
         keepalive.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut adapter_task = Box::pin(Adapter::start(room.slot));
+        let events = self.events.clone();
+        let mut adapter_task = Box::pin(Adapter::start(room.slot, &events));
         let mut adapter = loop {
             tokio::select! {
                 result = &mut adapter_task => break result?,
