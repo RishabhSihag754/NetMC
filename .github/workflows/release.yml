@@ -78,6 +78,9 @@ jobs:
         run: |
           export LANBRIDGE_TEST_MAC_APP="$PWD/target/$BUILD_TARGET/release/lanbridge"
           cargo test --release --locked -p lanbridge --target "$BUILD_TARGET" macos_helper_configures_real_utun -- --ignored
+          sudo -n /sbin/route -n add -net 10.88.0.0/24 -interface lo0
+          trap 'sudo -n /sbin/route -n delete -net 10.88.0.0/24 -interface lo0' EXIT
+          LANBRIDGE_TEST_CONFLICTING_ROUTE=1 cargo test --release --locked -p lanbridge --target "$BUILD_TARGET" macos_helper_configures_real_utun -- --ignored
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh

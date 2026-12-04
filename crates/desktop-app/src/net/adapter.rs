@@ -90,10 +90,12 @@ async fn create(slot: u8) -> Result<(tun_rs::AsyncDevice, String)> {
         .context("create and configure TUN interface")?;
     let name = device.name().context("read TUN interface name")?;
     #[cfg(target_os = "macos")]
-    platform::configure_subnet(&name).await?;
+    let routes = platform::configure_subnet(&name, slot).await?;
+    #[cfg(not(target_os = "macos"))]
+    let routes = "route 10.88.0.0/24";
     let label = match platform::configure(&device).await {
-        Ok(()) => format!("{name} ready · route 10.88.0.0/24 · MTU {MTU}"),
-        Err(error) => format!("{name} ready · {error:#}"),
+        Ok(()) => format!("{name} ready · {routes} · MTU {MTU}"),
+        Err(error) => format!("{name} ready · {routes} · {error:#}"),
     };
     Ok((device, label))
 }
@@ -111,6 +113,7 @@ mod mac {
         net::{UnixListener, UnixStream},
         process::Command,
     };
+    const ADAPTER_TIMEOUT: Duration = Duration::from_secs(35);
 
     const APPLESCRIPT: &str = r#"
 on run argv
@@ -160,13 +163,10 @@ end run
         drop(listener);
         drop(directory);
         events.log("macOS approved the helper. Configuring the virtual adapter.");
-        let response = tokio::time::timeout(
-            Duration::from_secs(20),
-            read_frame(&mut stream),
-        )
-        .await
-        .context("macOS approved the helper, but the virtual adapter did not finish starting within 20 seconds")?
-        .context("read macOS virtual adapter startup status")?;
+        let response = tokio::time::timeout(ADAPTER_TIMEOUT, read_frame(&mut stream))
+            .await
+            .context("macOS approved the helper, but the virtual adapter did not finish starting")?
+            .context("read macOS virtual adapter startup status")?;
         anyhow::ensure!(
             response.first() == Some(&1),
             "macOS TUN helper: {}",
@@ -217,7 +217,11 @@ end run
             stream.peer_cred()?.uid() == user && user != 0,
             "unexpected GUI user"
         );
-        let (device, label) = match create(slot).await {
+        let result = tokio::select! {
+            result = create(slot) => result,
+            _ = stream.read_u8() => return Ok(()),
+        };
+        let (device, label) = match result {
             Ok(result) => result,
             Err(error) => {
                 let reason = format!("{error:#}");
@@ -304,7 +308,7 @@ end run
             }
         }).await.context("waiting for the native utun helper connection")??;
         anyhow::ensure!(stream.peer_cred()?.uid() == 0, "unexpected helper user");
-        let status = tokio::time::timeout(Duration::from_secs(20), read_frame(&mut stream))
+        let status = tokio::time::timeout(ADAPTER_TIMEOUT, read_frame(&mut stream))
             .await
             .context("waiting for the native utun helper status")??;
         anyhow::ensure!(
@@ -313,7 +317,23 @@ end run
             String::from_utf8_lossy(&status[1..])
         );
         let label = String::from_utf8_lossy(&status[1..]);
-        anyhow::ensure!(label.starts_with("utun"), "unexpected interface: {label}");
+        let name = label
+            .split_whitespace()
+            .next()
+            .context("missing interface name")?;
+        anyhow::ensure!(name.starts_with("utun"), "unexpected interface: {label}");
+        for slot in 1..8 {
+            let address = virtual_ip(slot).to_string();
+            let route = platform::mac_route_interface(&address).await?;
+            assert_eq!(route.as_deref(), Some(name), "route for {address}");
+        }
+        let other = platform::mac_route_interface("10.88.0.254").await?;
+        if std::env::var_os("LANBRIDGE_TEST_CONFLICTING_ROUTE").is_some() {
+            assert!(label.contains("existing subnet route preserved"), "{label}");
+            assert_eq!(other.as_deref(), Some("lo0"), "preserved subnet route");
+        } else {
+            assert_eq!(other.as_deref(), Some(name), "subnet route");
+        }
         drop(stream);
         let output = tokio::time::timeout(Duration::from_secs(10), &mut child).await??;
         anyhow::ensure!(

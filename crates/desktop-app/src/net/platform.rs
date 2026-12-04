@@ -94,27 +94,44 @@ pub async fn configure(device: &tun_rs::AsyncDevice) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub async fn configure_subnet(name: &str) -> Result<()> {
-    // tun-rs's synchronous route socket can block waiting for a kernel reply.
-    // Use a bounded command and check the effective route instead.
-    let added = mac_route(&["add", "-net", "10.88.0.0/24", "-interface", name]).await;
-    let route = mac_route(&["get", "10.88.0.254"])
-        .await
-        .context("check the virtual subnet route")?;
-    if route.status.success()
-        && String::from_utf8_lossy(&route.stdout).lines().any(|line| {
-            line.trim()
-                .strip_prefix("interface:")
-                .is_some_and(|value| value.trim() == name)
-        })
-    {
-        return Ok(());
+pub async fn configure_subnet(name: &str, slot: u8) -> Result<&'static str> {
+    use lanbridge_shared::{virtual_ip, MAX_PLAYERS};
+
+    let _ = mac_route(&["add", "-net", "10.88.0.0/24", "-interface", name]).await;
+    if mac_route_interface("10.88.0.254").await?.as_deref() == Some(name) {
+        return Ok("route 10.88.0.0/24");
     }
-    let added = added.context("add the virtual subnet route")?;
-    anyhow::bail!(
-        "macOS did not route 10.88.0.0/24 through {name}. {}",
-        String::from_utf8_lossy(&added.stderr).trim()
-    )
+
+    // A /32 wins over another interface's /24 without replacing that route.
+    // Route only the seven possible remote players through this utun device.
+    for peer in (1..=MAX_PLAYERS).filter(|&peer| peer != slot) {
+        let address = virtual_ip(peer).to_string();
+        let output = mac_route(&["add", "-host", &address, "-interface", name])
+            .await
+            .with_context(|| format!("add the route for player address {address}"))?;
+        let interface = mac_route_interface(&address).await?;
+        anyhow::ensure!(
+            interface.as_deref() == Some(name),
+            "Could not route player address {address} through {name}. macOS selected {}. {}",
+            interface.as_deref().unwrap_or("no interface"),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok("individual player routes (existing subnet route preserved)")
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn mac_route_interface(address: &str) -> Result<Option<String>> {
+    let route = mac_route(&["get", address])
+        .await
+        .with_context(|| format!("look up route for {address}"))?;
+    if !route.status.success() {
+        return Ok(None);
+    }
+    Ok(String::from_utf8_lossy(&route.stdout)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("interface:"))
+        .map(|value| value.trim().to_owned()))
 }
 
 #[cfg(target_os = "macos")]
