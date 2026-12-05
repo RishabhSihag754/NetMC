@@ -1,3 +1,5 @@
+pub mod installer;
+
 use anyhow::{ensure, Context, Result};
 use eframe::egui;
 use std::{

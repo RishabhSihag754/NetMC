@@ -17,6 +17,7 @@ eframe = { version = "0.31", default-features = false, features = ["default_font
 self_update = { version = "0.42", default-features = false, features = ["archive-tar", "archive-zip", "compression-flate2", "compression-zip-deflate", "rustls"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 sha2 = "0.10"
+sha1 = "0.10"
 semver = "1"
 tempfile = "3"
 serde_json = "1"

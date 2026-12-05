@@ -19,11 +19,13 @@ The discovery forwarder handles Minecraft Java's `224.0.2.60:4445` and selected 
 
 ## Run a Minecraft server
 
-Open **Server Management**, select the folder containing your Minecraft Java `server.jar`, set the maximum Java heap in MiB, and click **Start Server**. Install the Java version required by your server. LanBridge runs the JAR from the selected folder so the server uses that folder's world and settings.
+Open **Server Management** and select a folder. If it has no `server.jar`, choose **Vanilla**, **Paper**, or **Spigot**, then choose a version. Vanilla downloads from [Mojang's Java version manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json). Paper downloads the latest stable build of the selected version from [PaperMC](https://docs.papermc.io/misc/downloads-service/). Spigot lists revisions from the [SpigotMC index](https://hub.spigotmc.org/versions/) and builds the JAR locally through [BuildTools](https://www.spigotmc.org/wiki/buildtools/). Spigot needs Git and a version-compatible JDK.
+
+Set the maximum Java heap in MiB and click **Start Server**. Install the Java version required by your server. LanBridge runs the JAR from the selected folder so the server uses that folder's world and settings.
 
 The console shows server output and errors. Type a Minecraft console command such as `list` and press **Enter** or click **Send**. Switch back to **Game Lobby** without interrupting the server. Use **Stop Server** to save the world and shut down before closing or updating LanBridge.
 
-On an Intel Mac, extract the release archive and open **LanBridge.app** from Finder. For the app bundle's automatic updates, place it in a folder you can write to. If you're upgrading an older standalone installation and want the Finder app, download and extract the new archive once.
+On an Intel Mac, open the release's `.dmg` and drag **LanBridge.app** into Applications. Put it in a writable folder if macOS requires administrator access to update it in Applications. Older standalone installs can use the same disk image to switch to the Finder app.
 
 ## Deploy the Cloudflare Workers relay
 
@@ -64,7 +66,7 @@ Share the **public key** and `public-ip:41888` with players. Keep the private ke
 
 ## Ship an over-the-air update
 
-GitHub Actions builds Windows x86-64 and Intel macOS on branch pushes, pull requests, and manual runs. Each build uploads its archive as a workflow artifact. A stable version tag publishes both packages to GitHub Releases.
+GitHub Actions builds Windows x86-64 and Intel macOS on branch pushes, pull requests, and manual runs. A stable tag publishes the Windows ZIP, the Intel Mac disk image, and the Intel Mac archive used by the built-in updater.
 
 1. Set `[workspace.package].version` in `Cargo.toml`, run `cargo check --workspace` to refresh `Cargo.lock`, and commit both.
 2. Push the commit and a matching tag. For example, for version `0.1.1`:

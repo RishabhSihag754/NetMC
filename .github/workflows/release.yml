@@ -41,6 +41,10 @@ jobs:
           LANBRIDGE_TEST_WORKER_URL: ${{ env.LANBRIDGE_DEFAULT_RELAY }}
           LANBRIDGE_TEST_WORKER_KEY: ${{ env.LANBRIDGE_DEFAULT_RELAY_KEY }}
         run: cargo test --locked -p lanbridge cloudflare_room_relays_encrypted_packets -- --ignored
+      - name: Verify official Minecraft provider downloads
+        if: github.ref_type == 'tag'
+        continue-on-error: true
+        run: cargo test --locked -p lanbridge downloads_from_official_minecraft_providers -- --ignored --nocapture
 
   build:
     name: Build ${{ matrix.target }}
@@ -106,10 +110,20 @@ jobs:
           tar --no-mac-metadata -czf "dist/$ASSET" -C dist/macos LanBridge.app lanbridge
           export LANBRIDGE_TEST_MAC_ARCHIVE="$PWD/dist/$ASSET"
           cargo test --release --locked -p lanbridge --target "$BUILD_TARGET" installs_packaged_macos_bundle -- --ignored
+          mkdir -p dist/dmg
+          ditto dist/macos/LanBridge.app dist/dmg/LanBridge.app
+          ln -s /Applications dist/dmg/Applications
+          image="dist/lanbridge-macos-x86_64.dmg"
+          hdiutil create -volname LanBridge -srcfolder dist/dmg -format UDZO "$image"
+          mountpoint="$(mktemp -d)"
+          trap 'hdiutil detach "$mountpoint" >/dev/null 2>&1 || true; rmdir "$mountpoint" || true' EXIT
+          hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mountpoint"
+          codesign --verify --strict "$mountpoint/LanBridge.app"
+          test "$(readlink "$mountpoint/Applications")" = /Applications
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          path: dist/lanbridge-*
           if-no-files-found: error
 
   publish:
@@ -137,7 +151,7 @@ jobs:
       - name: Upload each asset and publish
         shell: bash
         run: |
-          assets=(dist/lanbridge-windows-x86_64.zip dist/lanbridge-macos-x86_64.tar.gz)
+          assets=(dist/lanbridge-macos-x86_64.dmg dist/lanbridge-windows-x86_64.zip dist/lanbridge-macos-x86_64.tar.gz)
           if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes
           fi

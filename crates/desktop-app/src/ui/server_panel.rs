@@ -1,5 +1,11 @@
+mod install_panel;
+
 use super::{card, primary, EguiContext, RichText, ScrollArea, TextEdit, Ui, MUTED, RED};
-use crate::server::{self, Server};
+use crate::server::{
+    self,
+    installer::{jar_status, JarStatus},
+    Server,
+};
 use eframe::egui::{self, Button};
 use std::{
     collections::VecDeque,
@@ -17,6 +23,8 @@ pub(super) enum Tab {
 
 pub(super) struct Panel {
     folder: Option<PathBuf>,
+    jar: Option<JarStatus>,
+    installer: install_panel::InstallPanel,
     picking: Option<oneshot::Receiver<Option<PathBuf>>>,
     memory: u32,
     command: String,
@@ -29,6 +37,8 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             folder: None,
+            jar: None,
+            installer: install_panel::InstallPanel::default(),
             picking: None,
             memory: 2048,
             command: String::new(),
@@ -48,14 +58,41 @@ impl Panel {
         self.server.is_some()
     }
 
-    pub fn poll(&mut self) {
+    pub fn installing(&self) -> bool {
+        self.installer.busy()
+    }
+
+    fn check_folder(&mut self, ctx: &EguiContext, runtime: &tokio::runtime::Runtime) {
+        let Some(folder) = &self.folder else { return };
+        match jar_status(folder) {
+            Ok(status) => {
+                if matches!(status, JarStatus::Missing)
+                    && !matches!(self.jar, Some(JarStatus::Missing))
+                {
+                    self.installer.reset(ctx, runtime);
+                }
+                self.jar = Some(status);
+                self.error = None;
+            }
+            Err(error) => {
+                self.jar = None;
+                self.error = Some(format!("{error:#}"));
+            }
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &EguiContext, runtime: &tokio::runtime::Runtime) {
+        if self.installer.poll() {
+            self.check_folder(ctx, runtime);
+        }
         if let Some(picking) = &mut self.picking {
             match picking.try_recv() {
                 Ok(folder) => {
                     self.picking = None;
                     if let Some(folder) = folder {
                         self.folder = Some(folder);
-                        self.error = None;
+                        self.jar = None;
+                        self.check_folder(ctx, runtime);
                     }
                 }
                 Err(oneshot::error::TryRecvError::Closed) => self.picking = None,
@@ -76,9 +113,9 @@ impl Panel {
         updating: bool,
     ) {
         ui.label(RichText::new("Server Management").size(33.0).strong());
+        let idle = !self.running() && self.picking.is_none() && !self.installing() && !updating;
         card().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let idle = !self.running() && self.picking.is_none() && !updating;
                 if ui
                     .add_enabled(idle, Button::new("Select server folder"))
                     .clicked()
@@ -99,10 +136,17 @@ impl Panel {
                         .suffix(" MiB"),
                 );
                 if ui
-                    .add_enabled(idle && self.folder.is_some(), primary("Start Server"))
+                    .add_enabled(
+                        idle && matches!(self.jar, Some(JarStatus::Ready)),
+                        primary("Start Server"),
+                    )
                     .clicked()
                 {
                     if let Some(folder) = self.folder.clone() {
+                        self.check_folder(ctx, runtime);
+                        if !matches!(self.jar, Some(JarStatus::Ready)) {
+                            return;
+                        }
                         let server = Server::start(runtime, folder, self.memory, ctx.clone());
                         self.output = server.output();
                         self.server = Some(server);
@@ -129,6 +173,18 @@ impl Panel {
                     .unwrap_or("Select a folder containing server.jar"),
             );
         });
+        if let Some(folder) = &self.folder {
+            if matches!(self.jar, Some(JarStatus::Missing)) {
+                self.installer.show(ui, ctx, runtime, folder, updating);
+            }
+            if !matches!(self.jar, Some(JarStatus::Ready))
+                && ui
+                    .add_enabled(idle, Button::new("Recheck folder"))
+                    .clicked()
+            {
+                self.check_folder(ctx, runtime);
+            }
+        }
         if let Some(error) = &self.error {
             ui.colored_label(RED, error);
         }

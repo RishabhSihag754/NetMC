@@ -384,10 +384,16 @@ impl LanBridge {
                     }
                     _ => {
                         let button = ui.add_enabled(
-                            self.session.is_none() && !self.server.running(),
+                            self.session.is_none()
+                                && !self.server.running()
+                                && !self.server.installing(),
                             primary("Install & Restart"),
                         );
-                        if self.server.running() {
+                        if self.server.installing() {
+                            button.clone().on_disabled_hover_text(
+                                "Wait for the server installation to finish",
+                            );
+                        } else if self.server.running() {
                             button
                                 .clone()
                                 .on_disabled_hover_text("Stop the Minecraft server first");
@@ -439,7 +445,7 @@ impl LanBridge {
             );
             if ui
                 .add_enabled(
-                    !self.server.running(),
+                    !self.server.running() && !self.server.installing(),
                     Button::new("Relaunch as administrator"),
                 )
                 .on_disabled_hover_text("Stop the Minecraft server first")
@@ -734,7 +740,7 @@ impl LanBridge {
 impl eframe::App for LanBridge {
     fn update(&mut self, ctx: &EguiContext, _: &mut eframe::Frame) {
         self.drain_events(ctx);
-        self.server.poll();
+        self.server.poll(ctx, &self.runtime);
         if ctx.input(|input| input.viewport().close_requested()) && self.server.running() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.tab = server_panel::Tab::Server;
@@ -792,7 +798,11 @@ impl eframe::App for LanBridge {
                         self.update_state,
                         UpdateState::Installing(_, _) | UpdateState::Installed(_)
                     );
-                    self.server.show(ui, ctx, &self.runtime, updating);
+                    ScrollArea::vertical()
+                        .id_salt("server-management")
+                        .show(ui, |ui| {
+                            self.server.show(ui, ctx, &self.runtime, updating);
+                        });
                     return;
                 }
                 ScrollArea::vertical()
