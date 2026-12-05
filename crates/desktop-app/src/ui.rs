@@ -1,3 +1,5 @@
+mod server_panel;
+
 use crate::{net, updater};
 use anyhow::{ensure, Context, Result};
 use eframe::egui::{
@@ -104,12 +106,14 @@ enum UpdateState {
     Current,
     Available(updater::Update),
     Installing(updater::Update, updater::Progress),
-    Installed,
+    Installed(PathBuf),
     Failed(Option<updater::Update>),
 }
 
 pub struct LanBridge {
     settings: Settings,
+    tab: server_panel::Tab,
+    server: server_panel::Panel,
     editing: Option<Settings>,
     settings_error: Option<String>,
     room_input: String,
@@ -159,6 +163,8 @@ impl LanBridge {
         };
         let mut app = Self {
             settings,
+            tab: server_panel::Tab::default(),
+            server: server_panel::Panel::default(),
             editing: None,
             settings_error: None,
             room_input: String::new(),
@@ -303,8 +309,8 @@ impl LanBridge {
                     self.allow_close = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                updater::Event::Installed(error) => {
-                    self.update_state = UpdateState::Installed;
+                updater::Event::Installed(path, error) => {
+                    self.update_state = UpdateState::Installed(path);
                     self.update_error = Some(error);
                 }
                 updater::Event::Failed(error) => {
@@ -332,7 +338,7 @@ impl LanBridge {
                 let (label, enabled) = match &self.update_state {
                     UpdateState::Checking => ("Checking…", false),
                     UpdateState::Installing(_, _) => ("Installing…", false),
-                    UpdateState::Installed => ("Installed", false),
+                    UpdateState::Installed(_) => ("Installed", false),
                     UpdateState::Available(_) => ("Update available", true),
                     _ => ("Check for updates", true),
                 };
@@ -377,9 +383,15 @@ impl LanBridge {
                         ui.add(egui::ProgressBar::new(value).text(label));
                     }
                     _ => {
-                        let button =
-                            ui.add_enabled(self.session.is_none(), primary("Install & Restart"));
-                        if self.session.is_some() {
+                        let button = ui.add_enabled(
+                            self.session.is_none() && !self.server.running(),
+                            primary("Install & Restart"),
+                        );
+                        if self.server.running() {
+                            button
+                                .clone()
+                                .on_disabled_hover_text("Stop the Minecraft server first");
+                        } else if self.session.is_some() {
                             button
                                 .clone()
                                 .on_disabled_hover_text("Disconnect from your room first");
@@ -400,10 +412,11 @@ impl LanBridge {
             if let Some(error) = &self.update_error {
                 ui.colored_label(AMBER, error);
             }
-            if matches!(self.update_state, UpdateState::Installed)
-                && ui.button("Restart LanBridge").clicked()
-            {
-                match updater::restart() {
+            if let UpdateState::Installed(path) = &self.update_state {
+                if !ui.button("Restart LanBridge").clicked() {
+                    return;
+                }
+                match updater::restart(path) {
                     Ok(()) => {
                         self.allow_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -424,7 +437,14 @@ impl LanBridge {
                 AMBER,
                 "Administrator access is required for the virtual adapter.",
             );
-            if ui.button("Relaunch as administrator").clicked() {
+            if ui
+                .add_enabled(
+                    !self.server.running(),
+                    Button::new("Relaunch as administrator"),
+                )
+                .on_disabled_hover_text("Stop the Minecraft server first")
+                .clicked()
+            {
                 match net::platform::request_elevation() {
                     Ok(()) => {
                         self.allow_close = true;
@@ -449,7 +469,7 @@ impl LanBridge {
         let enabled = (self.elevated || cfg!(target_os = "macos"))
             && !matches!(
                 &self.update_state,
-                UpdateState::Installing(_, _) | UpdateState::Installed
+                UpdateState::Installing(_, _) | UpdateState::Installed(_)
             );
         let show_card = |ui: &mut Ui, app: &mut Self, host: bool| {
             card().show(ui, |ui| {
@@ -714,8 +734,16 @@ impl LanBridge {
 impl eframe::App for LanBridge {
     fn update(&mut self, ctx: &EguiContext, _: &mut eframe::Frame) {
         self.drain_events(ctx);
+        self.server.poll();
+        if ctx.input(|input| input.viewport().close_requested()) && self.server.running() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.tab = server_panel::Tab::Server;
+            self.server.require_stop();
+        }
+
         if ctx.input(|input| input.viewport().close_requested())
             && !self.allow_close
+            && !self.server.running()
             && self.session.is_some()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -738,6 +766,35 @@ impl eframe::App for LanBridge {
                     .inner_margin(Margin::symmetric(25, 22)),
             )
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(
+                            matches!(self.tab, server_panel::Tab::Lobby),
+                            "Game Lobby",
+                        )
+                        .clicked()
+                    {
+                        self.tab = server_panel::Tab::Lobby;
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(self.tab, server_panel::Tab::Server),
+                            "Server Management",
+                        )
+                        .clicked()
+                    {
+                        self.tab = server_panel::Tab::Server;
+                    }
+                });
+                ui.separator();
+                if matches!(self.tab, server_panel::Tab::Server) {
+                    let updating = matches!(
+                        self.update_state,
+                        UpdateState::Installing(_, _) | UpdateState::Installed(_)
+                    );
+                    self.server.show(ui, ctx, &self.runtime, updating);
+                    return;
+                }
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {

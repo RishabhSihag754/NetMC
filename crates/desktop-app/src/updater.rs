@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+mod macos;
+
 use anyhow::{ensure, Context, Result};
 use eframe::egui;
 use reqwest::blocking::Client;
@@ -6,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{self, Read, Write},
+    path::{Path, PathBuf},
     process::Command,
     sync::mpsc::Sender,
     time::{Duration, Instant},
@@ -58,7 +62,7 @@ pub enum Event {
     Current,
     Progress(Progress),
     Restarting,
-    Installed(String),
+    Installed(PathBuf, String),
     Failed(String),
 }
 
@@ -196,7 +200,8 @@ impl Write for DownloadProgress {
     }
 }
 
-fn install(update: Update, events: &Events) -> Result<()> {
+fn install(update: Update, events: &Events) -> Result<PathBuf> {
+    let installed = std::env::current_exe().context("locate the installed executable")?;
     let (_, executable) = platform(std::env::consts::OS, std::env::consts::ARCH)
         .context("this platform has no updater package")?;
     let staging = tempfile::tempdir().context("create private update staging directory")?;
@@ -228,6 +233,12 @@ fn install(update: Update, events: &Events) -> Result<()> {
     );
     drop(writer.file);
 
+    #[cfg(target_os = "macos")]
+    if let Some(app) = macos::bundle(&installed) {
+        macos::install_bundle(&archive, app)?;
+        return Ok(installed);
+    }
+
     self_update::Extract::from_source(&archive)
         .extract_file(staging.path(), executable)
         .context("extract executable from verified release archive")?;
@@ -246,7 +257,9 @@ fn install(update: Update, events: &Events) -> Result<()> {
     }
     // self_replace uses the operating system's running-image replacement
     // mechanism, including its Windows cleanup helper for the old image.
-    self_update::self_replace::self_replace(&next).context("replace installed LanBridge executable")
+    self_update::self_replace::self_replace(&next)
+        .context("replace installed LanBridge executable")?;
+    Ok(installed)
 }
 
 fn validate_binary(path: &std::path::Path) -> Result<()> {
@@ -284,8 +297,20 @@ fn validate_binary(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-pub fn restart() -> Result<()> {
-    let exe = std::env::current_exe().context("locate the installed executable")?;
+pub fn restart(exe: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if let Some(app) = macos::bundle(exe) {
+        let status = Command::new("/usr/bin/open")
+            .args(["-n", "-a"])
+            .arg(app)
+            .status()
+            .context("open the updated LanBridge.app")?;
+        ensure!(
+            status.success(),
+            "macOS could not open the updated LanBridge.app"
+        );
+        return Ok(());
+    }
     Command::new(exe)
         .spawn()
         .context("start the updated LanBridge")?;
@@ -294,9 +319,9 @@ pub fn restart() -> Result<()> {
 
 pub fn install_and_restart(update: Update, events: Events) {
     std::thread::spawn(move || match install(update, &events) {
-        Ok(()) => match restart() {
+        Ok(exe) => match restart(&exe) {
             Ok(()) => events.send(Event::Restarting),
-            Err(error) => events.send(Event::Installed(format!("{error:#}"))),
+            Err(error) => events.send(Event::Installed(exe, format!("{error:#}"))),
         },
         Err(error) => events.send(Event::Failed(format!("{error:#}"))),
     });

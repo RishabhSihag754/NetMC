@@ -17,6 +17,14 @@ In **Settings**, enter your nickname, relay address such as `relay.example.net:4
 
 The discovery forwarder handles Minecraft Java's `224.0.2.60:4445` and selected UDP game ports on `10.88.0.255` and `255.255.255.255`. Games that bind discovery to a physical interface or require Ethernet discovery may need **Direct Connect** using the host's virtual IP and game port. Allow the game to receive traffic on the virtual adapter in the host firewall. The standalone relay requires outbound UDP. The Cloudflare Workers relay can carry fallback traffic over secure WebSockets.
 
+## Run a Minecraft server
+
+Open **Server Management**, select the folder containing your Minecraft Java `server.jar`, set the maximum Java heap in MiB, and click **Start Server**. Install the Java version required by your server. LanBridge runs the JAR from the selected folder so the server uses that folder's world and settings.
+
+The console shows server output and errors. Type a Minecraft console command such as `list` and press **Enter** or click **Send**. Switch back to **Game Lobby** without interrupting the server. Use **Stop Server** to save the world and shut down before closing or updating LanBridge.
+
+On an Intel Mac, extract the release archive and open **LanBridge.app** from Finder. For the app bundle's automatic updates, place it in a folder you can write to. If you're upgrading an older standalone installation and want the Finder app, download and extract the new archive once.
+
 ## Deploy the Cloudflare Workers relay
 
 The Workers relay keeps rooms in a Durable Object and forwards encrypted game packets over secure WebSockets. Direct connections still use UDP. LanBridge tries Cloudflare STUN to discover the public UDP endpoint and can use the WebSocket relay when UDP is unavailable. Use a LanBridge build that supports WebSocket relays.

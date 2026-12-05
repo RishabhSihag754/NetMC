@@ -32,6 +32,8 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libx11-dev libxcb1-dev libgl1-mesa-dev
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
+      - name: Exercise Minecraft server launch and console
+        run: cargo test --locked -p lanbridge drives_a_java_server_jar_through_the_console -- --ignored
       - run: cargo check --locked --target wasm32-unknown-unknown -p lanbridge-cloudflare
       - name: Test the live Cloudflare relay
         if: github.ref_type == 'tag' && github.repository == 'RishabhSihag754/NetMC'
@@ -91,9 +93,19 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          mkdir -p dist
-          codesign --force --sign - "target/$BUILD_TARGET/release/lanbridge"
-          tar -czf "dist/$ASSET" -C "target/$BUILD_TARGET/release" lanbridge
+          version="$(cargo metadata --no-deps --locked --format-version 1 | jq -er '.packages[] | select(.name == "lanbridge") | .version')"
+          mkdir -p dist/macos/LanBridge.app/Contents/MacOS
+          cp crates/desktop-app/macos/Info.plist dist/macos/LanBridge.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" dist/macos/LanBridge.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" dist/macos/LanBridge.app/Contents/Info.plist
+          install -m 755 "target/$BUILD_TARGET/release/lanbridge" dist/macos/LanBridge.app/Contents/MacOS/lanbridge
+          codesign --force --sign - dist/macos/LanBridge.app
+          codesign --verify --strict dist/macos/LanBridge.app
+          install -m 755 "target/$BUILD_TARGET/release/lanbridge" dist/macos/lanbridge
+          codesign --force --sign - dist/macos/lanbridge
+          tar --no-mac-metadata -czf "dist/$ASSET" -C dist/macos LanBridge.app lanbridge
+          export LANBRIDGE_TEST_MAC_ARCHIVE="$PWD/dist/$ASSET"
+          cargo test --release --locked -p lanbridge --target "$BUILD_TARGET" installs_packaged_macos_bundle -- --ignored
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
