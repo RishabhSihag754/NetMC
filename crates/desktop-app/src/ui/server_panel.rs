@@ -1,3 +1,4 @@
+mod addons;
 mod install_panel;
 
 use super::{card, primary, EguiContext, RichText, ScrollArea, TextEdit, Ui, MUTED, RED};
@@ -25,6 +26,7 @@ pub(super) struct Panel {
     folder: Option<PathBuf>,
     jar: Option<JarStatus>,
     installer: install_panel::InstallPanel,
+    addons: addons::Addons,
     picking: Option<oneshot::Receiver<Option<PathBuf>>>,
     memory: u32,
     command: String,
@@ -39,6 +41,7 @@ impl Default for Panel {
             folder: None,
             jar: None,
             installer: install_panel::InstallPanel::default(),
+            addons: addons::Addons::default(),
             picking: None,
             memory: 2048,
             command: String::new(),
@@ -59,7 +62,7 @@ impl Panel {
     }
 
     pub fn installing(&self) -> bool {
-        self.installer.busy()
+        self.installer.busy() || self.addons.busy()
     }
 
     fn check_folder(&mut self, ctx: &EguiContext, runtime: &tokio::runtime::Runtime) {
@@ -70,6 +73,10 @@ impl Panel {
                     && !matches!(self.jar, Some(JarStatus::Missing))
                 {
                     self.installer.reset(ctx, runtime);
+                }
+                if matches!(status, JarStatus::Ready) && !matches!(self.jar, Some(JarStatus::Ready))
+                {
+                    self.addons.reset(folder);
                 }
                 self.jar = Some(status);
                 self.error = None;
@@ -82,6 +89,11 @@ impl Panel {
     }
 
     pub fn poll(&mut self, ctx: &EguiContext, runtime: &tokio::runtime::Runtime) {
+        if let Some(folder) = self.addons.poll() {
+            self.folder = Some(folder);
+            self.jar = Some(JarStatus::Ready);
+            self.error = None;
+        }
         if self.installer.poll() {
             self.check_folder(ctx, runtime);
         }
@@ -183,6 +195,11 @@ impl Panel {
                     .clicked()
             {
                 self.check_folder(ctx, runtime);
+            }
+        }
+        if let Some(folder) = &self.folder {
+            if matches!(self.jar, Some(JarStatus::Ready)) {
+                self.addons.show(ui, ctx, runtime, folder, idle);
             }
         }
         if let Some(error) = &self.error {

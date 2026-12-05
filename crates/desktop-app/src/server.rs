@@ -1,3 +1,5 @@
+pub mod environment;
+pub mod hangar;
 pub mod installer;
 
 use anyhow::{ensure, Context, Result};
@@ -260,6 +262,34 @@ pub async fn pick_folder() -> Option<PathBuf> {
             .status
             .success()
             .then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end_matches('\n')))
+    }
+}
+
+pub async fn pick_jar() -> Option<PathBuf> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        rfd::AsyncFileDialog::new()
+            .set_title("Select an existing Spigot server JAR")
+            .add_filter("Server JAR", &["jar"])
+            .pick_file()
+            .await
+            .map(|file| file.path().to_path_buf())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let result = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Select an existing Spigot server JAR",
+                "--file-filter=Server JAR | *.jar",
+            ])
+            .output()
+            .await
+            .ok()?;
+        result
+            .status
+            .success()
+            .then(|| PathBuf::from(String::from_utf8_lossy(&result.stdout).trim_end_matches('\n')))
     }
 }
 

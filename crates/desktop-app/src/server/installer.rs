@@ -100,7 +100,7 @@ struct PaperChecksums {
     sha256: String,
 }
 
-fn client() -> Result<Client> {
+pub(super) fn client() -> Result<Client> {
     Ok(Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -127,7 +127,7 @@ fn client() -> Result<Client> {
         .build()?)
 }
 
-fn official_url(url: &str, hosts: &[&str]) -> Result<Url> {
+pub(super) fn official_url(url: &str, hosts: &[&str]) -> Result<Url> {
     let url = Url::parse(url)?;
     ensure!(
         url.scheme() == "https"
@@ -140,7 +140,7 @@ fn official_url(url: &str, hosts: &[&str]) -> Result<Url> {
     Ok(url)
 }
 
-async fn catalog(client: &Client, url: &str, host: &str) -> Result<Vec<u8>> {
+pub(super) async fn catalog(client: &Client, url: &str, host: &str) -> Result<Vec<u8>> {
     let mut response = client
         .get(official_url(url, &[host])?)
         .send()
@@ -232,15 +232,15 @@ fn stable_paper_download(builds: Vec<PaperBuild>) -> Result<PaperDownload> {
         .context("Paper has no stable server build for this version. Select another version")
 }
 
-enum Checksum {
+pub(super) enum Checksum {
     Sha1(String),
     Sha256(String),
 }
 
-struct Download {
-    url: Url,
-    size: Option<u64>,
-    checksum: Checksum,
+pub(super) struct Download {
+    pub url: Url,
+    pub size: Option<u64>,
+    pub checksum: Checksum,
 }
 
 pub enum JarStatus {
@@ -326,7 +326,7 @@ pub async fn install(
     Ok(())
 }
 
-async fn download_to(
+pub(super) async fn download_to(
     client: &Client,
     download: Download,
     file: &mut std::fs::File,
@@ -390,6 +390,11 @@ mod tests {
                 .context("Minecraft 1.21.11 is missing")?;
             install(kind, version, folder.path(), progress, ui).await?;
             assert!(matches!(jar_status(folder.path())?, JarStatus::Ready));
+            let info = super::super::environment::inspect(&folder.path().join("server.jar"))?;
+            assert_eq!(info.flavor.label(), kind.label());
+            if let Some(version) = info.version {
+                assert_eq!(version, "1.21.11");
+            }
             Ok::<_, anyhow::Error>(())
         };
         let results = futures_util::future::join_all(Kind::ALL.into_iter().map(test)).await;

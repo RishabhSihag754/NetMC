@@ -25,6 +25,10 @@ Set the maximum Java heap in MiB and click **Start Server**. Install the Java ve
 
 The console shows server output and errors. Type a Minecraft console command such as `list` and press **Enter** or click **Send**. Switch back to **Game Lobby** without interrupting the server. Use **Stop Server** to save the world and shut down before closing or updating LanBridge.
 
+On Paper or Spigot, stop the server and use **Hangar plugins** to search for a plugin, choose a build for your Minecraft version, and install it. LanBridge checks the Hangar-hosted JAR's checksum and saves it to the server's `plugins/` folder. For Spigot, choose a build its author lists as Spigot-compatible and check the author's instructions for dependencies. [Hangar API](https://hangar.papermc.io/api-docs)
+
+To change server types, stop the server and choose **Switch in a copy** under **Server environment**. Use the same Minecraft version. LanBridge selects a new folder next to the original and carries over the world, plugins, and settings. A Spigot destination requires an existing Spigot JAR. Vanilla keeps the plugin files on disk. Existing Minecraft 26.1+ Spigot worlds require manual migration, and direct Paper-to-Spigot switching is blocked for 26.1+ worlds. [PaperMC migration guide](https://docs.papermc.io/paper/migration/)
+
 On an Intel Mac, open the release's `.dmg` and drag **LanBridge.app** into Applications. Put it in a writable folder if macOS requires administrator access to update it in Applications. Older standalone installs can use the same disk image to switch to the Finder app.
 
 ## Deploy the Cloudflare Workers relay

@@ -44,6 +44,9 @@ jobs:
       - name: Verify official Minecraft provider downloads
         if: github.ref_type == 'tag'
         run: cargo test --locked -p lanbridge downloads_from_official_minecraft_providers -- --ignored --nocapture
+      - name: Verify live Hangar plugin search and installation
+        if: github.ref_type == 'tag'
+        run: cargo test --locked -p lanbridge searches_and_installs_from_live_hangar -- --ignored --nocapture
 
   build:
     name: Build ${{ matrix.target }}
