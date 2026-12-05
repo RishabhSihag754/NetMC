@@ -378,7 +378,11 @@ async fn download_to(
     progress: &watch::Sender<Progress>,
     ui: &egui::Context,
 ) -> Result<()> {
-    let mut response = client.get(download.url).send().await?.error_for_status()?;
+    let mut response = if download.url.as_str() == BUILDTOOLS {
+        spigot_response(download.url).await?
+    } else {
+        client.get(download.url).send().await?.error_for_status()?
+    };
     let total = download.size.or(response.content_length());
     ensure!(
         total.is_none_or(|size| (4..=MAX_JAR).contains(&size)),
@@ -417,6 +421,42 @@ async fn download_to(
     };
     ensure!(valid, "Downloaded JAR failed the provider's checksum");
     Ok(())
+}
+
+async fn spigot_response(mut url: Url) -> Result<reqwest::Response> {
+    // Jenkins may spell its numbered artifact redirect with an http scheme
+    // behind its HTTPS proxy. Upgrade that redirect before making the request.
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(180))
+        .user_agent(concat!("LanBridge/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    for _ in 0..5 {
+        let response = client.get(url.clone()).send().await?;
+        if !response.status().is_redirection() {
+            return Ok(response.error_for_status()?);
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .context("Spigot redirected without a download address")?
+            .to_str()?;
+        let mut next = url.join(location)?;
+        if next.scheme() == "http" && next.host_str() == Some(SPIGOT) && next.port().is_none() {
+            next.set_scheme("https")
+                .map_err(|_| anyhow::anyhow!("could not upgrade Spigot download URL"))?;
+        }
+        url = official_url(next.as_str(), &[SPIGOT]).with_context(|| {
+            format!(
+                "Spigot redirected to {}://{}",
+                next.scheme(),
+                next.host_str().unwrap_or("unknown")
+            )
+        })?;
+    }
+    bail!("Too many redirects from Spigot")
 }
 
 async fn build_spigot(
