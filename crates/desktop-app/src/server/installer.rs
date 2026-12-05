@@ -18,8 +18,9 @@ use tokio::{process::Command, sync::watch};
 const MOJANG: &str = "piston-meta.mojang.com";
 const PAPER: &str = "fill.papermc.io";
 const SPIGOT: &str = "hub.spigotmc.org";
-const BUILDTOOLS: &str =
-    "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar";
+const BUILDTOOLS_API: &str = "api.github.com";
+const BUILDTOOLS_RELEASES: &str = "/SpigotMC/BuildTools/releases/download/";
+const BUILDTOOLS_CDN: &str = "release-assets.githubusercontent.com";
 const MAX_JAR: u64 = 256 * 1024 * 1024;
 const MAX_CATALOG: usize = 2 * 1024 * 1024;
 
@@ -116,7 +117,13 @@ fn client() -> Result<Client> {
             let url = attempt.url();
             if attempt.previous().len() <= 4
                 && url.scheme() == "https"
-                && url.host_str() == attempt.previous().first().and_then(Url::host_str)
+                && (url.host_str() == attempt.previous().first().and_then(Url::host_str)
+                    || (url.host_str() == Some(BUILDTOOLS_CDN)
+                        && attempt.previous().first().is_some_and(|initial| {
+                            initial.host_str() == Some("github.com")
+                                && initial.path().starts_with(BUILDTOOLS_RELEASES)
+                                && initial.path().ends_with("/BuildTools.jar")
+                        })))
                 && url.port_or_known_default() == Some(443)
                 && url.username().is_empty()
                 && url.password().is_none()
@@ -265,7 +272,6 @@ fn stable_paper_download(builds: Vec<PaperBuild>) -> Result<PaperDownload> {
 enum Checksum {
     Sha1(String),
     Sha256(String),
-    Unpublished,
 }
 
 struct Download {
@@ -378,11 +384,7 @@ async fn download_to(
     progress: &watch::Sender<Progress>,
     ui: &egui::Context,
 ) -> Result<()> {
-    let mut response = if download.url.as_str() == BUILDTOOLS {
-        spigot_response(download.url).await?
-    } else {
-        client.get(download.url).send().await?.error_for_status()?
-    };
+    let mut response = client.get(download.url).send().await?.error_for_status()?;
     let total = download.size.or(response.content_length());
     ensure!(
         total.is_none_or(|size| (4..=MAX_JAR).contains(&size)),
@@ -402,7 +404,6 @@ async fn download_to(
         match download.checksum {
             Checksum::Sha1(_) => sha1.update(&chunk),
             Checksum::Sha256(_) => sha256.update(&chunk),
-            Checksum::Unpublished => {}
         }
         file.write_all(&chunk)?;
         progress.send_replace(Progress::Downloading { received, total });
@@ -417,46 +418,48 @@ async fn download_to(
         Checksum::Sha256(expected) => {
             hex::encode(sha256.finalize()).eq_ignore_ascii_case(&expected)
         }
-        Checksum::Unpublished => true,
     };
     ensure!(valid, "Downloaded JAR failed the provider's checksum");
     Ok(())
 }
 
-async fn spigot_response(mut url: Url) -> Result<reqwest::Response> {
-    // Jenkins may spell its numbered artifact redirect with an http scheme
-    // behind its HTTPS proxy. Upgrade that redirect before making the request.
-    let client = Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(180))
-        .user_agent(concat!("LanBridge/", env!("CARGO_PKG_VERSION")))
-        .build()?;
-    for _ in 0..5 {
-        let response = client.get(url.clone()).send().await?;
-        if !response.status().is_redirection() {
-            return Ok(response.error_for_status()?);
-        }
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .context("Spigot redirected without a download address")?
-            .to_str()?;
-        let mut next = url.join(location)?;
-        if next.scheme() == "http" && next.host_str() == Some(SPIGOT) && next.port().is_none() {
-            next.set_scheme("https")
-                .map_err(|_| anyhow::anyhow!("could not upgrade Spigot download URL"))?;
-        }
-        url = official_url(next.as_str(), &[SPIGOT]).with_context(|| {
-            format!(
-                "Spigot redirected to {}://{}",
-                next.scheme(),
-                next.host_str().unwrap_or("unknown")
-            )
-        })?;
-    }
-    bail!("Too many redirects from Spigot")
+#[derive(Deserialize)]
+struct BuildToolsRelease {
+    assets: Vec<BuildToolsAsset>,
+}
+
+#[derive(Deserialize)]
+struct BuildToolsAsset {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+    digest: Option<String>,
+}
+
+async fn buildtools_download(client: &Client) -> Result<Download> {
+    let url = format!("https://{BUILDTOOLS_API}/repos/SpigotMC/BuildTools/releases/latest");
+    let release: BuildToolsRelease =
+        serde_json::from_slice(&catalog(client, &url, BUILDTOOLS_API).await?)?;
+    let jar = release
+        .assets
+        .into_iter()
+        .find(|asset| asset.name == "BuildTools.jar")
+        .context("SpigotMC's latest release has no BuildTools.jar")?;
+    let url = official_url(&jar.browser_download_url, &["github.com"])?;
+    ensure!(
+        url.path().starts_with(BUILDTOOLS_RELEASES) && url.path().ends_with("/BuildTools.jar"),
+        "Unexpected Spigot BuildTools download path"
+    );
+    let checksum = jar
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .context("BuildTools release is missing its SHA-256 checksum")?;
+    Ok(Download {
+        url,
+        size: Some(jar.size),
+        checksum: Checksum::Sha256(checksum.to_owned()),
+    })
 }
 
 async fn build_spigot(
@@ -468,11 +471,7 @@ async fn build_spigot(
 ) -> Result<()> {
     let workspace = tempfile::tempdir().context("create a separate Spigot build folder")?;
     let tool = workspace.path().join("BuildTools.jar");
-    let download = Download {
-        url: official_url(BUILDTOOLS, &[SPIGOT])?,
-        size: None,
-        checksum: Checksum::Unpublished,
-    };
+    let download = buildtools_download(client).await?;
     download_to(
         client,
         download,
@@ -584,13 +583,10 @@ mod tests {
                     versions.iter().any(|v| v.label == "1.21.11"),
                     "revision missing from the Spigot index"
                 );
+                let client = client()?;
                 download_to(
-                    &client()?,
-                    Download {
-                        url: official_url(BUILDTOOLS, &[SPIGOT])?,
-                        size: None,
-                        checksum: Checksum::Unpublished,
-                    },
+                    &client,
+                    buildtools_download(&client).await?,
                     &mut std::fs::File::create(folder.path().join("BuildTools.jar"))?,
                     &progress,
                     &ui,
