@@ -1,4 +1,3 @@
-use super::{capture, java};
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
 use reqwest::{Client, Url};
@@ -6,21 +5,15 @@ use serde::Deserialize;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     io::{self, Write},
     path::Path,
-    process::Stdio,
-    sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{process::Command, sync::watch};
+use tokio::sync::watch;
 
 const MOJANG: &str = "piston-meta.mojang.com";
 const PAPER: &str = "fill.papermc.io";
-const SPIGOT: &str = "hub.spigotmc.org";
-const BUILDTOOLS_API: &str = "api.github.com";
-const BUILDTOOLS_RELEASES: &str = "/SpigotMC/BuildTools/releases/download/";
-const BUILDTOOLS_CDN: &str = "release-assets.githubusercontent.com";
 const MAX_JAR: u64 = 256 * 1024 * 1024;
 const MAX_CATALOG: usize = 2 * 1024 * 1024;
 
@@ -28,17 +21,15 @@ const MAX_CATALOG: usize = 2 * 1024 * 1024;
 pub enum Kind {
     Vanilla,
     Paper,
-    Spigot,
 }
 
 impl Kind {
-    pub const ALL: [Self; 3] = [Self::Vanilla, Self::Paper, Self::Spigot];
+    pub const ALL: [Self; 2] = [Self::Vanilla, Self::Paper];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Vanilla => "Vanilla",
             Self::Paper => "Paper",
-            Self::Spigot => "Spigot",
         }
     }
 }
@@ -53,7 +44,6 @@ pub struct Version {
 pub enum Progress {
     Finding,
     Downloading { received: u64, total: Option<u64> },
-    Building,
 }
 
 #[derive(Deserialize)]
@@ -117,13 +107,7 @@ fn client() -> Result<Client> {
             let url = attempt.url();
             if attempt.previous().len() <= 4
                 && url.scheme() == "https"
-                && (url.host_str() == attempt.previous().first().and_then(Url::host_str)
-                    || (url.host_str() == Some(BUILDTOOLS_CDN)
-                        && attempt.previous().first().is_some_and(|initial| {
-                            initial.host_str() == Some("github.com")
-                                && initial.path().starts_with(BUILDTOOLS_RELEASES)
-                                && initial.path().ends_with("/BuildTools.jar")
-                        })))
+                && url.host_str() == attempt.previous().first().and_then(Url::host_str)
                 && url.port_or_known_default() == Some(443)
                 && url.username().is_empty()
                 && url.password().is_none()
@@ -204,18 +188,6 @@ pub async fn versions(kind: Kind) -> Result<Vec<Version>> {
             let project: PaperProject = serde_json::from_slice(&data)?;
             numeric_versions(project.versions.into_values().flatten())
         }
-        Kind::Spigot => {
-            let data = catalog(&client, &format!("https://{SPIGOT}/versions/"), SPIGOT).await?;
-            let mut versions = spigot_versions(std::str::from_utf8(&data)?);
-            versions.insert(
-                0,
-                Version {
-                    label: "Latest stable".into(),
-                    source: "latest".into(),
-                },
-            );
-            versions
-        }
     };
     ensure!(
         !versions.is_empty(),
@@ -248,15 +220,6 @@ fn version_key(id: &str) -> Option<Vec<u32>> {
         .collect::<Result<_, _>>()
         .ok()?;
     (key.len() >= 2 && id.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')).then_some(key)
-}
-
-fn spigot_versions(index: &str) -> Vec<Version> {
-    numeric_versions(index.split("href=\"").skip(1).filter_map(|link| {
-        link.split('"')
-            .next()?
-            .strip_suffix(".json")
-            .map(str::to_owned)
-    }))
 }
 
 fn stable_paper_download(builds: Vec<PaperBuild>) -> Result<PaperDownload> {
@@ -355,20 +318,6 @@ pub async fn install(
             };
             download_to(&client, download, staged.as_file_mut(), &progress, &ui).await?;
         }
-        Kind::Spigot => {
-            ensure!(
-                version.source == "latest" || version_key(&version.source).is_some(),
-                "Invalid Spigot version"
-            );
-            build_spigot(
-                &client,
-                &version.source,
-                staged.as_file_mut(),
-                &progress,
-                &ui,
-            )
-            .await?;
-        }
     }
     staged.as_file().sync_all()?;
     staged
@@ -423,149 +372,6 @@ async fn download_to(
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct BuildToolsRelease {
-    assets: Vec<BuildToolsAsset>,
-}
-
-#[derive(Deserialize)]
-struct BuildToolsAsset {
-    name: String,
-    browser_download_url: String,
-    size: u64,
-    digest: Option<String>,
-}
-
-async fn buildtools_download(client: &Client) -> Result<Download> {
-    let url = format!("https://{BUILDTOOLS_API}/repos/SpigotMC/BuildTools/releases/latest");
-    let release: BuildToolsRelease =
-        serde_json::from_slice(&catalog(client, &url, BUILDTOOLS_API).await?)?;
-    let jar = release
-        .assets
-        .into_iter()
-        .find(|asset| asset.name == "BuildTools.jar")
-        .context("SpigotMC's latest release has no BuildTools.jar")?;
-    let url = official_url(&jar.browser_download_url, &["github.com"])?;
-    ensure!(
-        url.path().starts_with(BUILDTOOLS_RELEASES) && url.path().ends_with("/BuildTools.jar"),
-        "Unexpected Spigot BuildTools download path"
-    );
-    let checksum = jar
-        .digest
-        .as_deref()
-        .and_then(|digest| digest.strip_prefix("sha256:"))
-        .context("BuildTools release is missing its SHA-256 checksum")?;
-    Ok(Download {
-        url,
-        size: Some(jar.size),
-        checksum: Checksum::Sha256(checksum.to_owned()),
-    })
-}
-
-async fn build_spigot(
-    client: &Client,
-    version: &str,
-    destination: &mut std::fs::File,
-    progress: &watch::Sender<Progress>,
-    ui: &egui::Context,
-) -> Result<()> {
-    let workspace = tempfile::tempdir().context("create a separate Spigot build folder")?;
-    let tool = workspace.path().join("BuildTools.jar");
-    let download = buildtools_download(client).await?;
-    download_to(
-        client,
-        download,
-        &mut std::fs::File::create(&tool)?,
-        progress,
-        ui,
-    )
-    .await?;
-    let output_dir = workspace.path().join("output");
-    std::fs::create_dir(&output_dir)?;
-    let mut command = Command::new(java().await);
-    #[cfg(windows)]
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    progress.send_replace(Progress::Building);
-    ui.request_repaint();
-    let mut child = command
-        .current_dir(workspace.path())
-        .args([
-            "-jar",
-            "BuildTools.jar",
-            "--rev",
-            version,
-            "--compile",
-            "SPIGOT",
-            "--output-dir",
-        ])
-        .arg(&output_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("launch Spigot BuildTools. Install a compatible JDK and Git")?;
-    let output = Arc::new(Mutex::new(VecDeque::new()));
-    let mut stdout = capture(
-        child.stdout.take().context("open BuildTools output")?,
-        Arc::clone(&output),
-        ui.clone(),
-    );
-    let mut stderr = capture(
-        child.stderr.take().context("open BuildTools errors")?,
-        Arc::clone(&output),
-        ui.clone(),
-    );
-    let status = tokio::time::timeout(Duration::from_secs(1800), child.wait()).await;
-    if tokio::time::timeout(Duration::from_secs(1), async {
-        let _ = tokio::join!(&mut stdout, &mut stderr);
-    })
-    .await
-    .is_err()
-    {
-        stdout.abort();
-        stderr.abort();
-    }
-    let status = status.context("Spigot BuildTools exceeded its 30-minute limit")??;
-    if !status.success() {
-        let output = output.lock().unwrap_or_else(|error| error.into_inner());
-        let tail: Vec<_> = output
-            .iter()
-            .rev()
-            .filter(|line| !line.trim().is_empty())
-            .take(5)
-            .cloned()
-            .collect();
-        bail!(
-            "Spigot BuildTools failed. Check your Java and Git installations.\n{}",
-            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-        );
-    }
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(output_dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if entry.file_type()?.is_file()
-            && name
-                .to_str()
-                .is_some_and(|name| name.starts_with("spigot-") && name.ends_with(".jar"))
-        {
-            files.push(entry.path());
-        }
-    }
-    ensure!(
-        files.len() == 1,
-        "Spigot BuildTools did not produce one server JAR"
-    );
-    let mut file = std::fs::File::open(&files[0])?;
-    ensure!(
-        (4..=MAX_JAR).contains(&file.metadata()?.len()),
-        "Built Spigot JAR has an invalid size"
-    );
-    io::copy(&mut file, destination)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,28 +384,12 @@ mod tests {
             let folder = tempfile::tempdir()?;
             let (progress, _receiver) = watch::channel(Progress::Finding);
             let ui = egui::Context::default();
-            if kind == Kind::Spigot {
-                ensure!(
-                    versions.iter().any(|v| v.label == "1.21.11"),
-                    "revision missing from the Spigot index"
-                );
-                let client = client()?;
-                download_to(
-                    &client,
-                    buildtools_download(&client).await?,
-                    &mut std::fs::File::create(folder.path().join("BuildTools.jar"))?,
-                    &progress,
-                    &ui,
-                )
-                .await?;
-            } else {
-                let version = versions
-                    .into_iter()
-                    .find(|version| version.label == "1.21.11")
-                    .context("Minecraft 1.21.11 is missing")?;
-                install(kind, version, folder.path(), progress, ui).await?;
-                assert!(matches!(jar_status(folder.path())?, JarStatus::Ready));
-            }
+            let version = versions
+                .into_iter()
+                .find(|version| version.label == "1.21.11")
+                .context("Minecraft 1.21.11 is missing")?;
+            install(kind, version, folder.path(), progress, ui).await?;
+            assert!(matches!(jar_status(folder.path())?, JarStatus::Ready));
             Ok::<_, anyhow::Error>(())
         };
         let results = futures_util::future::join_all(Kind::ALL.into_iter().map(test)).await;
@@ -615,9 +405,11 @@ mod tests {
     }
 
     #[test]
-    fn spigot_catalog_uses_numeric_revision_links() {
-        let versions = spigot_versions(
-            r#"<a href="26.3.json"><a href="1.21.9.json"><a href="1.21.11.json"><a href="latest.json"><a href="/other.json">"#,
+    fn paper_catalog_sorts_versions_and_filters_prereleases() {
+        let versions = numeric_versions(
+            ["26.3", "1.21.9", "1.21.11", "26.4-rc-1", "1.21.9"]
+                .into_iter()
+                .map(str::to_owned),
         );
         assert_eq!(
             versions

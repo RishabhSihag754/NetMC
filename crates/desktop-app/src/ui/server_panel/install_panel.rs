@@ -114,11 +114,13 @@ impl InstallPanel {
                 let before = self.kind;
                 let enabled = !self.busy() && !updating;
                 ui.add_enabled_ui(enabled, |ui| {
-                    egui::ComboBox::from_id_salt("server-kind").selected_text(self.kind.label()).show_ui(ui, |ui| {
-                        for kind in Kind::ALL {
-                            ui.selectable_value(&mut self.kind, kind, kind.label());
-                        }
-                    });
+                    egui::ComboBox::from_id_salt("server-kind")
+                        .selected_text(self.kind.label())
+                        .show_ui(ui, |ui| {
+                            for kind in Kind::ALL {
+                                ui.selectable_value(&mut self.kind, kind, kind.label());
+                            }
+                        });
                 });
                 if self.kind != before {
                     self.load(ctx, runtime);
@@ -129,15 +131,23 @@ impl InstallPanel {
                 } else if !self.versions.is_empty() {
                     let version = &self.versions[self.selected];
                     ui.add_enabled_ui(enabled, |ui| {
-                        egui::ComboBox::from_id_salt("server-version").selected_text(&version.label).height(260.0).show_ui(ui, |ui| {
-                            for (index, version) in self.versions.iter().enumerate() {
-                                ui.selectable_value(&mut self.selected, index, &version.label);
-                            }
-                        });
+                        egui::ComboBox::from_id_salt("server-version")
+                            .selected_text(&version.label)
+                            .height(260.0)
+                            .show_ui(ui, |ui| {
+                                for (index, version) in self.versions.iter().enumerate() {
+                                    ui.selectable_value(&mut self.selected, index, &version.label);
+                                }
+                            });
                     });
                 }
-                let button = if self.kind == Kind::Spigot { "Build Spigot" } else { "Download Server" };
-                if ui.add_enabled(enabled && !self.versions.is_empty(), primary(button)).clicked() {
+                if ui
+                    .add_enabled(
+                        enabled && !self.versions.is_empty(),
+                        primary("Download Server"),
+                    )
+                    .clicked()
+                {
                     let (send, receive) = oneshot::channel();
                     self.installed = Some(receive);
                     self.error = None;
@@ -148,27 +158,44 @@ impl InstallPanel {
                     let version = self.versions[self.selected].clone();
                     let ctx = ctx.clone();
                     runtime.spawn(async move {
-                        let result = installer::install(kind, version, &folder, update, ctx.clone()).await;
+                        let result =
+                            installer::install(kind, version, &folder, update, ctx.clone()).await;
                         let _ = send.send(result);
                         ctx.request_repaint();
                     });
                 }
-                if self.load.is_none() && self.versions.is_empty() && ui.add_enabled(enabled, egui::Button::new("Retry version lookup")).clicked() {
+                if self.load.is_none()
+                    && self.versions.is_empty()
+                    && ui
+                        .add_enabled(enabled, egui::Button::new("Retry version lookup"))
+                        .clicked()
+                {
                     self.load(ctx, runtime);
                 }
             });
-            if self.kind == Kind::Spigot {
-                ui.colored_label(MUTED, "Spigot BuildTools needs a compatible JDK and Git. Building can take several minutes.");
-            }
             if let Some(progress) = &self.progress {
                 match *progress.borrow() {
-                    Progress::Finding => { ui.label("Finding the official server download…"); }
-                    Progress::Building => { ui.spinner(); ui.label("Building Spigot…"); }
-                    Progress::Downloading { received, total: Some(total) } => {
-                        ui.add(egui::ProgressBar::new(received as f32 / total as f32).show_percentage().text("Downloading"));
+                    Progress::Finding => {
+                        ui.label("Finding the official server download…");
                     }
-                    Progress::Downloading { received, total: None } => {
-                        ui.label(format!("Downloaded {:.1} MiB", received as f64 / 1_048_576.0));
+                    Progress::Downloading {
+                        received,
+                        total: Some(total),
+                    } => {
+                        ui.add(
+                            egui::ProgressBar::new(received as f32 / total as f32)
+                                .show_percentage()
+                                .text("Downloading"),
+                        );
+                    }
+                    Progress::Downloading {
+                        received,
+                        total: None,
+                    } => {
+                        ui.label(format!(
+                            "Downloaded {:.1} MiB",
+                            received as f64 / 1_048_576.0
+                        ));
                     }
                 }
             }

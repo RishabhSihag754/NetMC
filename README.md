@@ -19,7 +19,7 @@ The discovery forwarder handles Minecraft Java's `224.0.2.60:4445` and selected 
 
 ## Run a Minecraft server
 
-Open **Server Management** and select a folder. If it has no `server.jar`, choose **Vanilla**, **Paper**, or **Spigot**, then choose a version. Vanilla downloads from [Mojang's Java version manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json). Paper downloads the latest stable build of the selected version from [PaperMC](https://docs.papermc.io/misc/downloads-service/). Spigot lists revisions from the [SpigotMC index](https://hub.spigotmc.org/versions/) and builds the JAR locally through [BuildTools](https://www.spigotmc.org/wiki/buildtools/). Spigot needs Git and a version-compatible JDK.
+Open **Server Management** and select a folder. If it has no `server.jar`, choose **Vanilla** or **Paper**, then choose a version. Vanilla downloads from [Mojang's Java version manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json). Paper downloads the latest stable build of the selected version from [PaperMC](https://docs.papermc.io/misc/downloads-service/).
 
 Set the maximum Java heap in MiB and click **Start Server**. Install the Java version required by your server. LanBridge runs the JAR from the selected folder so the server uses that folder's world and settings.
 
